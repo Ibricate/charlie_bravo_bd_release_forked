@@ -14,6 +14,7 @@ using FiscalImport.App;
 using FiscalImport.App.ViewModels;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Win32;
+using charlie_bravo_bd.Analytics;
 
 namespace charlie_bravo_bd;
 
@@ -33,6 +34,9 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
 
+        DpExportFrom.SelectedDate = new DateTime(2026, 11, 1);
+        DpExportTo.SelectedDate = new DateTime(2026, 11, 30);
+
         _factory = new CheckControlDbContextFactory(
             CommonDatabase.CreateOptions<CheckControlDbContext>());
         _importService = new ImportService(_factory);
@@ -43,6 +47,70 @@ public partial class MainWindow : Window
         RefreshAll();
         InitializeModules();
     }
+
+    private readonly string _analyticsConnectionString =
+        @"Server=(localdb)\MSSQLLocalDB;Database=CharlieFinanceDb;Trusted_Connection=True;TrustServerCertificate=True;";
+
+    private void BtnOpenAnalytics_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var analyticsWindow = new AnalyticsWindow(_analyticsConnectionString)
+            {
+                Owner = this
+            };
+            analyticsWindow.Show();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(
+                ex.InnerException?.Message ?? ex.Message,
+                "Ошибка открытия окна аналитики",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+        }
+    }
+
+    private async void BtnExportTab_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var dateFrom = DpExportFrom.SelectedDate ?? new DateTime(DateTime.Today.Year, 1, 1);
+            var dateTo = DpExportTo.SelectedDate ?? DateTime.Today;
+
+            if (dateFrom > dateTo)
+            {
+                MessageBox.Show("Дата начала периода не может быть позже даты окончания.", "Проверка периода");
+                return;
+            }
+
+            var dialog = new SaveFileDialog
+            {
+                Title = "Сохранить отчёт из БД",
+                Filter = "CSV файл (Excel)|*.csv",
+                FileName = $"Charlie_Report_{dateFrom:yyyyMMdd}_{dateTo:yyyyMMdd}.csv"
+            };
+
+            if (dialog.ShowDialog() != true)
+                return;
+
+            TxtExportStatus.Text = "Формирование отчёта...";
+
+            var analyticsService = new AnalyticsService(_analyticsConnectionString);
+            var exportService = new AnalyticsExportService(_analyticsConnectionString);
+
+            var data = await analyticsService.LoadDashboardAsync(dateFrom, dateTo);
+            await exportService.ExportToCsvAndSaveSnapshotAsync(data, dateFrom, dateTo, dialog.FileName);
+
+            TxtExportStatus.Text = $"Готово: отчёт за {dateFrom:dd.MM.yyyy} — {dateTo:dd.MM.yyyy} сохранён в {dialog.FileName}.";
+        }
+        catch (Exception ex)
+        {
+            TxtExportStatus.Text = string.Empty;
+            MessageBox.Show($"Ошибка при экспорте: {ex.Message}", "Ошибка", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
 
     /// <summary>
     /// Подключает WPF-компоненты модулей к вкладкам главного окна.

@@ -191,6 +191,55 @@
                         </Grid>
                     </TabItem>
 
+                    <TabItem Header="Экспорт БД">
+                        <StackPanel Margin="20" MaxWidth="620" HorizontalAlignment="Left">
+                            <TextBlock Text="Экспорт аналитики и отчётов из базы данных"
+                   FontSize="18" FontWeight="Bold" Margin="0,0,0,6"/>
+                            <TextBlock Text="Выгружает сводку оборотов, доли наличных/безналичных оплат, контроль лимитов и агрегацию по месяцам и СНО в CSV (Excel), а также сохраняет срез в таблицу SavedReports."
+                   TextWrapping="Wrap" Foreground="#4B5563" Margin="0,0,0,16"/>
+
+                            <Border Background="#F3F4F6" Padding="14" CornerRadius="6" Margin="0,0,0,16">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="150"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="150"/>
+                                    </Grid.ColumnDefinitions>
+
+                                    <TextBlock Grid.Column="0" Text="Период с:" VerticalAlignment="Center" Margin="0,0,8,0" FontWeight="SemiBold"/>
+                                    <DatePicker Grid.Column="1" x:Name="DpExportFrom" Margin="0,0,16,0"/>
+
+                                    <TextBlock Grid.Column="2" Text="по:" VerticalAlignment="Center" Margin="0,0,8,0" FontWeight="SemiBold"/>
+                                    <DatePicker Grid.Column="3" x:Name="DpExportTo"/>
+                                </Grid>
+                            </Border>
+
+                            <StackPanel Orientation="Horizontal">
+                                <Button Content="Выгрузить отчёт в CSV (Excel)"
+                    Click="BtnExportTab_Click"
+                    Padding="16,8"
+                    Background="#059669"
+                    Foreground="White"
+                    FontWeight="SemiBold"/>
+
+                                <Button Content="Открыть окно диаграммы и лимитов"
+                    Click="BtnOpenAnalytics_Click"
+                    Padding="14,8"
+                    Margin="12,0,0,0"
+                    Background="#2563EB"
+                    Foreground="White"
+                    FontWeight="SemiBold"/>
+                            </StackPanel>
+
+                            <TextBlock x:Name="TxtExportStatus"
+                   Margin="0,14,0,0"
+                   Foreground="#065F46"
+                   FontWeight="SemiBold"
+                   TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </TabItem>
+
                     <!-- ============ ЧЕКИ ============ -->
                     <TabItem Header="Чеки" Tag="&#xE8A5;">
                         <Grid>
@@ -290,5 +339,6 @@
         <TabItem Header="Хранилище (DataVault)">
             <ContentControl x:Name="DataVaultHost"/>
         </TabItem>
+        
     </TabControl>
 </Window>
