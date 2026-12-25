@@ -1,9 +1,10 @@
-﻿using System.Collections.Generic;
+﻿using CheckControl.Core.Models;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
-using CheckControl.Core.Models;
+using static System.Runtime.InteropServices.JavaScript.JSType;
 
 namespace CheckControl.Core.Import;
 
@@ -179,6 +180,41 @@ public static class ReceiptMapper
             }
         }
 
+        // Если CSV пришёл без шапки заголовков (стандартный порядок 41 колонки ОФД),
+        // подставляем поля по их позициям в строке.
+        if (string.IsNullOrWhiteSpace(Get(lookup, "FiscalDocumentNumber"))
+            && row.Fields.Count >= 35
+            && TryParseDate(row.Fields[0].Value, out _))
+        {
+            void SetIfEmpty(string canonical, int index)
+            {
+                if (index < row.Fields.Count && string.IsNullOrWhiteSpace(Get(lookup, canonical)))
+                {
+                    var aliasKey = Normalize(AliasTable[canonical][0]);
+                    lookup[aliasKey] = row.Fields[index].Value;
+                }
+            }
+
+            SetIfEmpty("SettlementDate", 0);        // Дата/время
+            SetIfEmpty("ShopName", 1);              // Магазин
+            SetIfEmpty("CashRegisterName", 2);      // Имя кассы
+            SetIfEmpty("SettlementAddress", 4);     // Адрес расчетов
+            SetIfEmpty("FiscalDocType", 5);         // Тип ФД
+            SetIfEmpty("RegistrationNumber", 6);    // РНМ
+            SetIfEmpty("FiscalDriveNumber", 7);     // Номер ФН
+            SetIfEmpty("ShiftNumber", 8);           // Номер смены
+            SetIfEmpty("FiscalSign", 9);            // ФП
+            SetIfEmpty("CashierName", 10);          // Кассир
+            SetIfEmpty("CashierInn", 11);           // ИНН кассира
+            SetIfEmpty("FiscalDocumentNumber", 12); // Номер документа (ФД)
+            SetIfEmpty("OperationType", 26);        // Признак расчета
+            SetIfEmpty("CashSum", 27);              // Наличными
+            SetIfEmpty("ElectronicSum", 28);        // Электронными
+            SetIfEmpty("TotalSum", 33);             // Итого
+            SetIfEmpty("TaxationSystem", 38);       // Тип налогообложения
+        }
+
+
         var fdText = OnlyDigits(Get(lookup, "FiscalDocumentNumber"));
         if (!long.TryParse(fdText, out var fiscalDocumentNumber) || fiscalDocumentNumber <= 0)
         {
@@ -347,8 +383,23 @@ public static class ReceiptMapper
             return false;
         }
 
-
         var trimmed = text.Trim();
+
+        // Поддержка числовых дат Excel (OADate, например 46381.0083333333 -> 25.12.2026 00:12:00)
+        if (double.TryParse(trimmed.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var oaDate)
+            && oaDate > 20000 && oaDate < 100000)
+        {
+            try
+            {
+                value = DateTime.FromOADate(oaDate);
+                return true;
+            }
+            catch
+            {
+                // Если число выходит за границы OADate — пробуем строковые форматы ниже
+            }
+        }
+
         if (DateTime.TryParseExact(trimmed, DateFormats, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out value))
         {
             return true;
@@ -358,6 +409,7 @@ public static class ReceiptMapper
         return DateTime.TryParse(trimmed, ru, DateTimeStyles.AllowWhiteSpaces, out value)
                || DateTime.TryParse(trimmed, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out value);
     }
+
 
     public static bool TryParseMoney(string? text, out decimal value)
     {
