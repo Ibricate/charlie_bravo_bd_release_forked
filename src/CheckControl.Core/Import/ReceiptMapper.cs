@@ -1,10 +1,10 @@
-﻿using CheckControl.Core.Models;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
-using static System.Runtime.InteropServices.JavaScript.JSType;
+using CheckControl.Core.Models;
 
 namespace CheckControl.Core.Import;
 
@@ -180,45 +180,42 @@ public static class ReceiptMapper
             }
         }
 
-        // Если CSV пришёл без шапки заголовков (стандартный порядок 41 колонки ОФД),
-        // подставляем поля по их позициям в строке.
-        if (string.IsNullOrWhiteSpace(Get(lookup, "FiscalDocumentNumber"))
-            && row.Fields.Count >= 35
-            && TryParseDate(row.Fields[0].Value, out _))
+        // Если CSV пришёл без шапки заголовков (стандартный формат ОФД),
+        // читаем колонки строго по индексам, чтобы не перепутать СНО и сумму.
+        if (row.Fields.Count >= 35 && TryParseDate(row.Fields[0].Value, out _))
         {
-            void SetIfEmpty(string canonical, int index)
+            void SetByIndex(string canonical, int index)
             {
-                if (index < row.Fields.Count && string.IsNullOrWhiteSpace(Get(lookup, canonical)))
+                if (index < row.Fields.Count)
                 {
                     var aliasKey = Normalize(AliasTable[canonical][0]);
                     lookup[aliasKey] = row.Fields[index].Value;
                 }
             }
 
-            SetIfEmpty("SettlementDate", 0);        // Дата/время
-            SetIfEmpty("ShopName", 1);              // Магазин
-            SetIfEmpty("CashRegisterName", 2);      // Имя кассы
-            SetIfEmpty("SettlementAddress", 4);     // Адрес расчетов
-            SetIfEmpty("FiscalDocType", 5);         // Тип ФД
-            SetIfEmpty("RegistrationNumber", 6);    // РНМ
-            SetIfEmpty("FiscalDriveNumber", 7);     // Номер ФН
-            SetIfEmpty("ShiftNumber", 8);           // Номер смены
-            SetIfEmpty("FiscalSign", 9);            // ФП
-            SetIfEmpty("CashierName", 10);          // Кассир
-            SetIfEmpty("CashierInn", 11);           // ИНН кассира
-            SetIfEmpty("FiscalDocumentNumber", 12); // Номер документа (ФД)
-            SetIfEmpty("OperationType", 26);        // Признак расчета
-            SetIfEmpty("CashSum", 27);              // Наличными
-            SetIfEmpty("ElectronicSum", 28);        // Электронными
-            SetIfEmpty("TotalSum", 33);             // Итого
-            SetIfEmpty("TaxationSystem", 38);       // Тип налогообложения
+            SetByIndex("SettlementDate", 0);        // Дата/время
+            SetByIndex("ShopName", 1);              // Магазин
+            SetByIndex("CashRegisterName", 2);      // Имя кассы
+            SetByIndex("SettlementAddress", 4);     // Адрес расчетов
+            SetByIndex("FiscalDocType", 5);         // Тип ФД
+            SetByIndex("RegistrationNumber", 6);    // РНМ
+            SetByIndex("FiscalDriveNumber", 7);     // Номер ФН
+            SetByIndex("ShiftNumber", 8);           // Номер смены
+            SetByIndex("FiscalSign", 9);            // ФП
+            SetByIndex("CashierName", 10);          // Кассир
+            SetByIndex("CashierInn", 11);           // ИНН кассира
+            SetByIndex("FiscalDocumentNumber", 12); // Номер документа (ФД)
+            SetByIndex("OperationType", 26);        // Признак расчета
+            SetByIndex("CashSum", 27);              // Наличными
+            SetByIndex("ElectronicSum", 28);        // Электронными
+            SetByIndex("TotalSum", 33);             // Итого
+            SetByIndex("TaxationSystem", 38);       // Тип налогообложения
         }
-
 
         var fdText = OnlyDigits(Get(lookup, "FiscalDocumentNumber"));
         if (!long.TryParse(fdText, out var fiscalDocumentNumber) || fiscalDocumentNumber <= 0)
         {
-            error = "не указан или некорректен номер фискального документа (ФД)";
+            error = "не указан номер фискального документа (ФД)";
             return null;
         }
 
@@ -230,83 +227,22 @@ public static class ReceiptMapper
         }
 
         var totalText = Get(lookup, "TotalSum");
-        if (!TryParseMoney(totalText, out var total))
+        if (!TryParseMoney(totalText, out var total) || total <= 0)
         {
             error = $"не удалось прочитать сумму чека «{totalText}»";
             return null;
         }
 
-        if (total <= 0)
-        {
-            error = "сумма чека должна быть больше нуля";
-            return null;
-        }
-
-        var warnings = new System.Collections.Generic.List<string>();
-
+        // Жёсткие проверки (ФПД, ФН, ККТ, ИНН) убраны — проверка перенесена в фильтры ИП и СНО.
+        var warnings = new List<string>();
         var fiscalSign = NormalizeFiscalSign(Get(lookup, "FiscalSign").Trim());
-        if (fiscalSign.Length == 0)
-        {
-            warnings.Add("не указан ФПД");
-        }
-        else if (!IsDigits(fiscalSign, 10, 10))
-        {
-            warnings.Add("ФПД должен состоять из 10 цифр");
-        }
-
         var fiscalDrive = Get(lookup, "FiscalDriveNumber").Trim();
-        if (fiscalDrive.Length == 0)
-        {
-            warnings.Add("не указан ФН");
-        }
-        else if (!IsDigits(fiscalDrive, 10, 16))
-        {
-            warnings.Add("ФН должен состоять из 10–16 цифр");
-        }
-
         var registrationNumber = Get(lookup, "RegistrationNumber").Trim();
-        if (registrationNumber.Length == 0)
-        {
-            warnings.Add("не указан регистрационный номер ККТ");
-        }
-        else if (!IsDigits(registrationNumber, 14, 16))
-        {
-            warnings.Add("регистрационный номер ККТ должен состоять из 14–16 цифр");
-        }
-
         var inn = Get(lookup, "TaxpayerInn").Trim();
-        if (inn.Length == 0)
-        {
-            // В выгрузках ОФД колонка ИНН пользователя отсутствует: это не замечание строки.
-            if (HasAnyAlias(lookup, "TaxpayerInn"))
-            {
-                warnings.Add("не указан ИНН");
-            }
-        }
-        else if (!IsDigits(inn, 10, 12) || (inn.Length != 10 && inn.Length != 12))
-        {
-            warnings.Add("ИНН должен состоять из 10 или 12 цифр");
-        }
 
         var cash = ParseOptionalMoney(lookup, "CashSum", "наличных", warnings);
         var electronic = ParseOptionalMoney(lookup, "ElectronicSum", "безналичных", warnings);
         var vat = ParseVatSum(lookup, warnings);
-
-        if (cash > 0 && electronic > 0 && Math.Abs(cash + electronic - total) > 0.01m)
-        {
-            warnings.Add($"наличные и безналичные ({cash + electronic:N2}) не совпадают с итогом ({total:N2})");
-        }
-
-        var now = DateTime.Now;
-        if (settlementDate > now.AddDays(1))
-        {
-            warnings.Add("дата расчёта находится в будущем");
-        }
-        else if (settlementDate < new DateTime(2000, 1, 1))
-        {
-            warnings.Add("дата расчёта слишком ранняя");
-        }
-
         var operation = ParseOperation(Get(lookup, "OperationType"), warnings);
 
         var fiscalDocType = Get(lookup, "FiscalDocType").Trim();
@@ -320,6 +256,7 @@ public static class ReceiptMapper
         var cashierInn = Get(lookup, "CashierInn").Trim();
         var taxpayerName = Get(lookup, "TaxpayerName").Trim();
         var taxationSystem = Get(lookup, "TaxationSystem").Trim();
+
         var receipt = new Receipt
         {
             FiscalDocumentNumber = fiscalDocumentNumber,
@@ -385,7 +322,7 @@ public static class ReceiptMapper
 
         var trimmed = text.Trim();
 
-        // Поддержка числовых дат Excel (OADate, например 46381.0083333333 -> 25.12.2026 00:12:00)
+        // Поддержка числовых дат Excel (OADate)
         if (double.TryParse(trimmed.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var oaDate)
             && oaDate > 20000 && oaDate < 100000)
         {
@@ -396,7 +333,6 @@ public static class ReceiptMapper
             }
             catch
             {
-                // Если число выходит за границы OADate — пробуем строковые форматы ниже
             }
         }
 
@@ -407,9 +343,8 @@ public static class ReceiptMapper
 
         var ru = new CultureInfo("ru-RU");
         return DateTime.TryParse(trimmed, ru, DateTimeStyles.AllowWhiteSpaces, out value)
-               || DateTime.TryParse(trimmed, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out value);
+            || DateTime.TryParse(trimmed, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out value);
     }
-
 
     public static bool TryParseMoney(string? text, out decimal value)
     {
@@ -463,7 +398,7 @@ public static class ReceiptMapper
 
     private static decimal ParseVatSum(
         Dictionary<string, string> lookup,
-        System.Collections.Generic.List<string> warnings)
+        List<string> warnings)
     {
         var directText = Get(lookup, "VatSum");
         if (!string.IsNullOrWhiteSpace(directText))
@@ -472,7 +407,6 @@ public static class ReceiptMapper
             {
                 return directValue;
             }
-
             warnings.Add($"не удалось прочитать сумму НДС «{directText}»");
             return 0m;
         }
@@ -500,7 +434,7 @@ public static class ReceiptMapper
         Dictionary<string, string> lookup,
         string canonical,
         string title,
-        System.Collections.Generic.List<string> warnings)
+        List<string> warnings)
     {
         var text = Get(lookup, canonical);
         if (string.IsNullOrWhiteSpace(text))
@@ -519,13 +453,11 @@ public static class ReceiptMapper
 
     private static OperationType ParseOperation(
         string raw,
-        System.Collections.Generic.List<string> warnings)
+        List<string> warnings)
     {
         var n = Normalize(raw);
-
         if (n.Length == 0)
         {
-            warnings.Add("не указан тип операции — принят «Приход»");
             return OperationType.Income;
         }
 
@@ -533,59 +465,40 @@ public static class ReceiptMapper
         {
             return OperationType.Income;
         }
-
         if (n is "2" or "возвратприхода" or "возврат" or "incomerefund")
         {
             return OperationType.IncomeRefund;
         }
-
         if (n is "3" or "расход" or "expense")
         {
             return OperationType.Expense;
         }
-
         if (n is "4" or "возвратрасхода" or "expenserefund")
         {
             return OperationType.ExpenseRefund;
         }
-
         if (n.Contains("возврат") && n.Contains("приход"))
         {
             return OperationType.IncomeRefund;
         }
-
         if (n.Contains("возврат") && n.Contains("расход"))
         {
             return OperationType.ExpenseRefund;
         }
-
         if (n.Contains("возврат"))
         {
             return OperationType.IncomeRefund;
         }
-
         if (n.Contains("расход"))
         {
             return OperationType.Expense;
         }
-
         if (n.Contains("приход"))
         {
             return OperationType.Income;
         }
 
-        warnings.Add($"нераспознанный тип операции «{raw}» — принят «Приход»");
         return OperationType.Income;
-    }
-
-    private static bool HasAnyAlias(Dictionary<string, string> lookup, string canonical)
-    {
-        if (!AliasTable.TryGetValue(canonical, out var aliases))
-        {
-            return false;
-        }
-
-        return aliases.Any(alias => lookup.ContainsKey(Normalize(alias)));
     }
 
     private static string Get(Dictionary<string, string> lookup, string canonical)
@@ -606,17 +519,12 @@ public static class ReceiptMapper
         return string.Empty;
     }
 
-    /// <summary>
-    /// В выгрузках ОФД фискальный признак может быть сохранён числом без ведущих нулей
-    /// (например, «498758701» вместо «0498758701»). Дополняем его слева нулями до 10 цифр.
-    /// </summary>
     private static string NormalizeFiscalSign(string value)
     {
         if (value.Length is > 0 and < 10 && value.All(ch => ch is >= '0' and <= '9'))
         {
             return value.PadLeft(10, '0');
         }
-
         return value;
     }
 
@@ -627,12 +535,10 @@ public static class ReceiptMapper
         {
             return canonical;
         }
-
         if (AllVatColumnKeys.Contains(normalized))
         {
             return "VatSum";
         }
-
         return null;
     }
 
@@ -663,12 +569,10 @@ public static class ReceiptMapper
         {
             return "date";
         }
-
         if (long.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
         {
             return "integer";
         }
-
         if (TryParseMoney(trimmed, out _))
         {
             return "decimal";
@@ -681,15 +585,17 @@ public static class ReceiptMapper
     {
         var payload = string.Join("|",
             receipt.FiscalDriveNumber,
-receipt.FiscalDocumentNumber.ToString(CultureInfo.InvariantCulture),
-receipt.FiscalSign,
-receipt.TaxpayerInn,
-receipt.SettlementDate.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture),
-receipt.TotalSum.ToString("0.00", CultureInfo.InvariantCulture),
-((int)receipt.OperationType).ToString(CultureInfo.InvariantCulture));
+            receipt.FiscalDocumentNumber.ToString(CultureInfo.InvariantCulture),
+            receipt.FiscalSign,
+            receipt.TaxpayerInn,
+            receipt.SettlementDate.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture),
+            receipt.TotalSum.ToString("0.00", CultureInfo.InvariantCulture),
+            ((int)receipt.OperationType).ToString(CultureInfo.InvariantCulture));
+
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(payload));
         return Convert.ToHexString(hash);
     }
+
     private static string ComputeRowHash(IEnumerable<RawField> fields)
     {
         var payload = string.Join("|", fields.Select(f => f.Name + "=" + f.Value));
@@ -700,11 +606,6 @@ receipt.TotalSum.ToString("0.00", CultureInfo.InvariantCulture),
     private static string OnlyDigits(string value)
     {
         return new string(value.Where(char.IsDigit).ToArray());
-    }
-
-    private static bool IsDigits(string value, int minLength, int maxLength)
-    {
-        return value.Length >= minLength && value.Length <= maxLength && value.All(char.IsDigit);
     }
 
     private static HashSet<string> BuildVatColumnKeySet()
@@ -718,13 +619,12 @@ receipt.TotalSum.ToString("0.00", CultureInfo.InvariantCulture),
                 set.Add(key);
             }
         }
-
         return set;
     }
+
     private static Dictionary<string, string> BuildAliasMap()
     {
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
-
         foreach (var (canonical, aliases) in AliasTable)
         {
             foreach (var alias in aliases)
@@ -736,8 +636,6 @@ receipt.TotalSum.ToString("0.00", CultureInfo.InvariantCulture),
                 }
             }
         }
-
         return map;
     }
-
 }

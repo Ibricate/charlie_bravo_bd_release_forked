@@ -184,6 +184,122 @@ public partial class MainWindow : Window
         };
     }
 
+    private readonly IpFilterService _ipFilterService = new();
+    private FilterEvaluationResult? _lastFilterResult;
+
+    private CheckBox[] AllVatCheckBoxes => new[]
+{
+        ChkVat0, ChkVat5, ChkVat7, ChkVat10, ChkVat20, ChkVat22,
+        ChkVat5_105, ChkVat7_107, ChkVat10_110, ChkVat20_120, ChkVat22_122
+    };
+
+    private void ChkVatRate_Click(object sender, RoutedEventArgs e)
+    {
+        // Если нажали на любой процент НДС и поставили галочку —
+        // автоматически включаем главную галочку "ИП является плательщиком НДС"
+        if (sender is CheckBox cb && cb.IsChecked == true)
+        {
+            ChkIsVatPayer.IsChecked = true;
+        }
+    }
+
+    private void ChkIsVatPayer_Unchecked(object sender, RoutedEventArgs e)
+    {
+        // Нельзя оставить выбранные проценты без включённого НДС — снимаем все ставки
+        foreach (var cb in AllVatCheckBoxes)
+        {
+            cb.IsChecked = false;
+        }
+    }
+
+    private List<string> GetCheckedVatRates()
+    {
+        return AllVatCheckBoxes
+            .Where(cb => cb.IsChecked == true && cb.Tag != null)
+            .Select(cb => cb.Tag.ToString()!)
+            .ToList();
+    }
+
+    private IpProfileConfig BuildCurrentIpProfile()
+    {
+        var allowedRates = GetCheckedVatRates();
+        bool isVatPayer = ChkIsVatPayer.IsChecked == true || allowedRates.Count > 0;
+        if (isVatPayer && ChkIsVatPayer.IsChecked != true)
+            ChkIsVatPayer.IsChecked = true;
+
+        return new IpProfileConfig
+        {
+            Inn = TbProfileInn.Text.Trim(),
+            IpName = TbProfileName.Text.Trim(),
+            IsVatPayer = isVatPayer,
+            AllowedSnos = GetCheckedSnos().ToList(),
+            AllowedVatRates = allowedRates
+        };
+    }
+
+    private HashSet<string> GetCheckedSnos()
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        if (ChkSnoPsn.IsChecked == true) set.Add("ПСН");
+        if (ChkSnoUsnIncome.IsChecked == true) set.Add("УСН доход");
+        if (ChkSnoUsnDiff.IsChecked == true) set.Add("УСН доход-расход");
+        if (ChkSnoOsn.IsChecked == true) set.Add("ОСН");
+        if (ChkSnoEshn.IsChecked == true) set.Add("ЕСХН");
+        return set;
+    }
+
+    private void BtnSaveIpProfile_Click(object sender, RoutedEventArgs e)
+    {
+        var profile = BuildCurrentIpProfile();
+        if (string.IsNullOrWhiteSpace(profile.Inn))
+        {
+            MessageBox.Show("Укажите ИНН предпринимателя для сохранения профиля.", "Профиль ИП");
+            return;
+        }
+        _ipFilterService.UpsertProfile(profile);
+        ApplyIpFilters();
+        TxtStatus.Text = $"Профиль ИП (ИНН {profile.Inn}) сохранён и применён к проверке.";
+    }
+
+    private void BtnApplyIpFilters_Click(object sender, RoutedEventArgs e) => ApplyIpFilters();
+
+    private void ApplyIpFilters()
+    {
+        var profile = BuildCurrentIpProfile();
+        _lastFilterResult = _ipFilterService.Evaluate(profile, GetCheckedSnos(), ChkOnlyErrors.IsChecked == true);
+
+        GridIpGroups.ItemsSource = _lastFilterResult.IpGroups;
+        GridIpReceipts.ItemsSource = _lastFilterResult.AllRows;
+
+        GridCashboxGroups.ItemsSource = _lastFilterResult.CashboxGroups;
+        GridCashboxReceipts.ItemsSource = _lastFilterResult.AllRows;
+
+        TxtStatus.Text = $"Проверка по фильтрам завершена: всего чеков {_lastFilterResult.AllRows.Count}, с нарушениями {_lastFilterResult.ErrorRows.Count}.";
+    }
+
+    private void GridIpGroups_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_lastFilterResult == null) return;
+        if (GridIpGroups.SelectedItem is IpGroupSummary group)
+        {
+            GridIpReceipts.ItemsSource = _lastFilterResult.AllRows
+                .Where(r => r.IpName == group.IpName && r.IpInn == group.IpInn)
+                .ToList();
+        }
+    }
+
+    private void GridCashboxGroups_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_lastFilterResult == null) return;
+        if (GridCashboxGroups.SelectedItem is CashboxGroupSummary group)
+        {
+            GridCashboxReceipts.ItemsSource = _lastFilterResult.AllRows
+                .Where(r => r.CashRegisterName == group.CashRegisterName)
+                .ToList();
+        }
+    }
+
+
     // ---------- Отображение данных Bravo ----------
 
     private void RefreshAll()
