@@ -67,6 +67,7 @@ public class CheckControlDbContext : DbContext
             e.Property(x => x.TaxpayerInn).IsRequired().HasMaxLength(12);
             e.Property(x => x.TaxpayerName).HasMaxLength(300);
             e.Property(x => x.TaxationSystem).HasMaxLength(100);
+            e.Property(x => x.ReceiptUrl).HasMaxLength(1000);
             e.Property(x => x.ValidationMessage).HasMaxLength(1000);
             e.Property(x => x.RowHash).IsRequired().HasMaxLength(64);
 
@@ -84,7 +85,9 @@ public class CheckControlDbContext : DbContext
                 .OnDelete(DeleteBehavior.Cascade)
                 .HasConstraintName("FK_Receipts_ImportPackages");
 
-            // Уникальный идентификатор чека — основа выявления повторного импорта.
+            // Уникальный идентификатор чека — канонический ключ дубля.
+            // Дубль не вставляется в основной набор чеков (фиксируется в RowLogs
+            // и ImportPackage.DuplicateRecords); индекс служит защитой на уровне БД.
             e.HasIndex(x => x.CheckUid).IsUnique().HasDatabaseName("UX_Receipts_CheckUid");
             e.HasIndex(x => x.ImportPackageId).HasDatabaseName("IX_Receipts_ImportPackageId");
             e.HasIndex(x => x.SettlementDate).HasDatabaseName("IX_Receipts_SettlementDate");

@@ -264,17 +264,7 @@ public class AnalyticsService
         return op.Contains("возврат");
     }
 
-    private static string NormalizeSnoName(string? raw)
-    {
-        if (string.IsNullOrWhiteSpace(raw)) return "Не указана";
-        var s = raw.Trim().ToUpperInvariant();
-        if (s.Contains("ПАТЕНТ") || s.Contains("ПСН")) return "ПСН";
-        if (s.Contains("ДОХОД") && s.Contains("РАСХОД")) return "УСН доход-расход";
-        if (s.Contains("УСН")) return "УСН доход";
-        if (s.Contains("ОСН")) return "ОСН";
-        if (s.Contains("ЕСХН")) return "ЕСХН";
-        return raw.Trim();
-    }
+    private static string NormalizeSnoName(string? raw) => IpFilterService.NormalizeSno(raw);
 
     private static int MapSnoToCode(string normalized) => normalized switch
     {

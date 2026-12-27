@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using CheckControl.Core.Models;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Spreadsheet;
@@ -42,6 +43,25 @@ public static class XlsxFileParser
 
         var stylesheet = workbookPart.WorkbookStylesPart?.Stylesheet;
 
+        // Выгрузка ОФД хранит адрес чека в формуле HYPERLINK("https://lk.platformaofd.ru/...", "Посмотреть чек")
+        // или во внешней гиперссылке ячейки; кэшированное значение при этом просто «Посмотреть чек».
+        var hyperlinkTargets = worksheetPart.HyperlinkRelationships
+            .Where(r => r.IsExternal && r.Uri is not null && IsHttpUrl(r.Uri.ToString()))
+            .ToDictionary(r => r.Id, r => r.Uri!.ToString(), StringComparer.Ordinal);
+
+        var hyperlinkByCell = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var link in worksheet.GetFirstChild<Hyperlinks>()?.Elements<Hyperlink>()
+                 ?? Enumerable.Empty<Hyperlink>())
+        {
+            var cellRef = link.Reference?.Value;
+            var relationshipId = link.Id?.Value;
+            if (cellRef is not null && relationshipId is not null
+                && hyperlinkTargets.TryGetValue(relationshipId, out var target))
+            {
+                hyperlinkByCell[cellRef] = target;
+            }
+        }
+
         var rows = sheetData.Elements<Row>().ToList();
         if (rows.Count < 2)
         {
@@ -82,7 +102,8 @@ public static class XlsxFileParser
                     continue;
                 }
 
-                fields.Add(new RawField(name, CellText(cell, sharedStrings, stylesheet).Trim()));
+                var text = CellText(cell, sharedStrings, stylesheet).Trim();
+                fields.Add(new RawField(name, ResolveCellUrl(cell, text, hyperlinkByCell) ?? text));
             }
 
             if (fields.Count == 0 || fields.All(f => string.IsNullOrWhiteSpace(f.Value)))
@@ -110,6 +131,103 @@ public static class XlsxFileParser
         }
 
         return parsed;
+    }
+
+    private static string? ResolveCellUrl(
+        Cell cell,
+        string cellText,
+        IReadOnlyDictionary<string, string> hyperlinkByCell)
+    {
+        var cellRef = cell.CellReference?.Value;
+        if (cellRef is not null && hyperlinkByCell.TryGetValue(cellRef, out var relationshipUrl))
+        {
+            return relationshipUrl;
+        }
+
+        if (IsHttpUrl(cellText))
+        {
+            return cellText;
+        }
+
+        return TryExtractHyperlinkFormula(cell.GetFirstChild<CellFormula>()?.Text, out var formulaUrl)
+            ? formulaUrl
+            : null;
+    }
+
+    private static bool IsHttpUrl(string value) =>
+        value.Length is > 0 and <= 1000
+        && (value.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            || value.StartsWith("http://", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Достаёт первый аргумент формулы HYPERLINK("url", "подпись"),
+    /// где url — адрес чека на lk.platformaofd.ru, а подпись — «Посмотреть чек».
+    /// </summary>
+    private static bool TryExtractHyperlinkFormula(string? formula, out string url)
+    {
+        url = string.Empty;
+        if (string.IsNullOrWhiteSpace(formula))
+        {
+            return false;
+        }
+
+        var text = formula.Trim();
+        if (text.StartsWith('='))
+        {
+            text = text[1..].TrimStart();
+        }
+
+        if (text.StartsWith("_xlfn.", StringComparison.OrdinalIgnoreCase))
+        {
+            text = text["_xlfn.".Length..];
+        }
+
+        const string functionStart = "HYPERLINK(";
+        var functionIndex = text.IndexOf(functionStart, StringComparison.OrdinalIgnoreCase);
+        if (functionIndex < 0)
+        {
+            return false;
+        }
+
+        var pos = functionIndex + functionStart.Length;
+        while (pos < text.Length && char.IsWhiteSpace(text[pos]))
+        {
+            pos++;
+        }
+
+        if (pos >= text.Length || text[pos] != '"')
+        {
+            return false;
+        }
+
+        pos++;
+        var builder = new StringBuilder();
+        while (pos < text.Length)
+        {
+            if (text[pos] == '"')
+            {
+                if (pos + 1 < text.Length && text[pos + 1] == '"')
+                {
+                    builder.Append('"');
+                    pos += 2;
+                    continue;
+                }
+
+                break;
+            }
+
+            builder.Append(text[pos]);
+            pos++;
+        }
+
+        var candidate = builder.ToString().Trim();
+        if (!IsHttpUrl(candidate))
+        {
+            return false;
+        }
+
+        url = candidate;
+        return true;
     }
 
     private static string GetSharedStringText(SharedStringItem item)
