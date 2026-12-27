@@ -28,6 +28,7 @@ public partial class MainWindow : Window
     private DataVaultViewModel? _dataVault;
 
     private bool _suppressPackageSelection;
+    private bool _suppressIpSelectionSync;
     private bool _isImporting;
 
     public MainWindow()
@@ -248,6 +249,44 @@ public partial class MainWindow : Window
         return set;
     }
 
+    private void SetCheckedSnos(IEnumerable<string> snos)
+    {
+        var set = new HashSet<string>(snos, StringComparer.Ordinal);
+        ChkSnoPsn.IsChecked = set.Contains("ПСН");
+        ChkSnoUsnIncome.IsChecked = set.Contains("УСН доход");
+        ChkSnoUsnDiff.IsChecked = set.Contains("УСН доход-расход");
+        ChkSnoOsn.IsChecked = set.Contains("ОСН");
+        ChkSnoEshn.IsChecked = set.Contains("ЕСХН");
+    }
+
+    private void SetCheckedVatRates(IEnumerable<string> rates)
+    {
+        var set = new HashSet<string>(rates, StringComparer.Ordinal);
+        foreach (var cb in AllVatCheckBoxes)
+        {
+            cb.IsChecked = cb.Tag is not null && set.Contains(cb.Tag.ToString()!);
+        }
+    }
+
+    private void BtnLoadIpProfile_Click(object sender, RoutedEventArgs e)
+    {
+        var inn = IpFilterService.NormalizeInn(TbProfileInn.Text);
+        var profile = _ipFilterService.FindProfileByInn(inn);
+        if (profile is null)
+        {
+            TxtStatus.Text = $"Профиль ИП для ИНН «{TbProfileInn.Text.Trim()}» не найден. Заполните параметры и нажмите «Сохранить профиль ИП».";
+            return;
+        }
+
+        TbProfileInn.Text = profile.Inn;
+        TbProfileName.Text = profile.IpName;
+        ChkIsVatPayer.IsChecked = profile.IsVatPayer;
+        SetCheckedSnos(profile.AllowedSnos);
+        SetCheckedVatRates(profile.AllowedVatRates);
+        ApplyIpFilters();
+        TxtStatus.Text = $"Загружен профиль ИП «{profile.IpName}» (ИНН {profile.Inn}) и применён к проверке.";
+    }
+
     private void BtnSaveIpProfile_Click(object sender, RoutedEventArgs e)
     {
         var profile = BuildCurrentIpProfile();
@@ -265,26 +304,91 @@ public partial class MainWindow : Window
 
     private void ApplyIpFilters()
     {
+        _suppressIpSelectionSync = true;
+        try
+        {
+            ApplyIpFiltersCore();
+        }
+        finally
+        {
+            _suppressIpSelectionSync = false;
+        }
+    }
+
+    private void ApplyIpFiltersCore()
+    {
+        var selectedIp = GridIpGroups.SelectedItem as IpGroupSummary;
+        var selectedCashbox = GridCashboxGroups.SelectedItem as CashboxGroupSummary;
+
         var profile = BuildCurrentIpProfile();
         _lastFilterResult = _ipFilterService.Evaluate(profile, GetCheckedSnos(), ChkOnlyErrors.IsChecked == true);
 
         GridIpGroups.ItemsSource = _lastFilterResult.IpGroups;
-        GridIpReceipts.ItemsSource = _lastFilterResult.AllRows;
-
         GridCashboxGroups.ItemsSource = _lastFilterResult.CashboxGroups;
-        GridCashboxReceipts.ItemsSource = _lastFilterResult.AllRows;
+
+        GridIpGroups.SelectedItem = selectedIp is null
+            ? null
+            : _lastFilterResult.IpGroups.FirstOrDefault(g => g.IpInn == selectedIp.IpInn && g.IpName == selectedIp.IpName);
+        GridCashboxGroups.SelectedItem = selectedCashbox is null
+            ? null
+            : _lastFilterResult.CashboxGroups.FirstOrDefault(g => g.CashRegisterName == selectedCashbox.CashRegisterName
+                                                                  && g.IpName == selectedCashbox.IpName);
+
+        if (GridIpGroups.SelectedItem is IpGroupSummary ipGroup)
+        {
+            GridIpReceipts.ItemsSource = _lastFilterResult.AllRows
+                .Where(r => r.IpName == ipGroup.IpName && r.IpInn == ipGroup.IpInn)
+                .ToList();
+        }
+        else
+        {
+            GridIpReceipts.ItemsSource = _lastFilterResult.AllRows;
+        }
+
+        if (GridCashboxGroups.SelectedItem is CashboxGroupSummary cashGroup)
+        {
+            GridCashboxReceipts.ItemsSource = _lastFilterResult.AllRows
+                .Where(r => r.CashRegisterName == cashGroup.CashRegisterName)
+                .ToList();
+        }
+        else
+        {
+            GridCashboxReceipts.ItemsSource = _lastFilterResult.AllRows;
+        }
 
         TxtStatus.Text = $"Проверка по фильтрам завершена: всего чеков {_lastFilterResult.AllRows.Count}, с нарушениями {_lastFilterResult.ErrorRows.Count}.";
     }
 
     private void GridIpGroups_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_lastFilterResult == null) return;
-        if (GridIpGroups.SelectedItem is IpGroupSummary group)
+        if (_lastFilterResult == null || _suppressIpSelectionSync) return;
+
+        if (GridIpGroups.SelectedItem is not IpGroupSummary group)
         {
-            GridIpReceipts.ItemsSource = _lastFilterResult.AllRows
-                .Where(r => r.IpName == group.IpName && r.IpInn == group.IpInn)
-                .ToList();
+            GridIpReceipts.ItemsSource = _lastFilterResult.AllRows;
+            return;
+        }
+
+        GridIpReceipts.ItemsSource = _lastFilterResult.AllRows
+            .Where(r => r.IpName == group.IpName && r.IpInn == group.IpInn)
+            .ToList();
+
+        var inn = IpFilterService.NormalizeInn(group.IpInn);
+        if (inn.Length == 0) return;
+
+        // Выбор ИП в списке подставляет его ИНН и наименование в профиль проверки,
+        // а сохранённый по ИНН профиль восстанавливает галочки НДС/СНО.
+        var profile = _ipFilterService.FindProfileByInn(inn);
+        TbProfileInn.Text = inn;
+        TbProfileName.Text = !string.IsNullOrWhiteSpace(profile?.IpName)
+            ? profile!.IpName
+            : (group.IpName == "Не указан ИП" ? string.Empty : group.IpName);
+
+        if (profile is not null)
+        {
+            ChkIsVatPayer.IsChecked = profile.IsVatPayer;
+            SetCheckedSnos(profile.AllowedSnos);
+            SetCheckedVatRates(profile.AllowedVatRates);
         }
     }
 
