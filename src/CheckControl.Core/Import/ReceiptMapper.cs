@@ -119,6 +119,12 @@ public static class ReceiptMapper
         {
             "СНО", "Система налогообложения", "Тип налогообложения",
             "TaxationSystem", "TaxSystem"
+        },
+        ["ReceiptUrl"] = new[]
+        {
+            "Ссылка на чек", "Ссылка на чек ОФД", "СсылкаНаЧек", "Ссылка", "URL чека", "Адрес чека",
+            "Посмотреть чек",
+            "ReceiptUrl", "CheckUrl", "ReceiptLink", "CheckLink", "Url", "Link"
         }
     };
 
@@ -180,6 +186,12 @@ public static class ReceiptMapper
             }
         }
 
+        if (lookup.Count == 0)
+        {
+            error = "строка не содержит распознанных полей";
+            return null;
+        }
+
         // Если CSV пришёл без шапки заголовков (стандартный формат ОФД),
         // читаем колонки строго по индексам, чтобы не перепутать СНО и сумму.
         if (row.Fields.Count >= 35 && TryParseDate(row.Fields[0].Value, out _))
@@ -212,29 +224,32 @@ public static class ReceiptMapper
             SetByIndex("TaxationSystem", 38);       // Тип налогообложения
         }
 
+        // При импорте проверяется только дубль; отсутствие любых реквизитов
+        // не блокирует сохранение чека и фиксируется предупреждением.
+        var warnings = new List<string>();
+
         var fdText = OnlyDigits(Get(lookup, "FiscalDocumentNumber"));
         if (!long.TryParse(fdText, out var fiscalDocumentNumber) || fiscalDocumentNumber <= 0)
         {
-            error = "не указан номер фискального документа (ФД)";
-            return null;
+            fiscalDocumentNumber = 0;
+            warnings.Add("не указан номер фискального документа (ФД)");
         }
 
         var dateText = Get(lookup, "SettlementDate");
         if (!TryParseDate(dateText, out var settlementDate))
         {
-            error = $"не удалось прочитать дату расчёта «{dateText}»";
-            return null;
+            settlementDate = default;
+            warnings.Add($"не удалось прочитать дату расчёта «{dateText}»");
         }
 
         var totalText = Get(lookup, "TotalSum");
-        if (!TryParseMoney(totalText, out var total) || total <= 0)
+        if (!TryParseMoney(totalText, out var total) || total < 0)
         {
-            error = $"не удалось прочитать сумму чека «{totalText}»";
-            return null;
+            total = 0m;
+            warnings.Add($"не удалось прочитать сумму чека «{totalText}»");
         }
 
         // Жёсткие проверки (ФПД, ФН, ККТ, ИНН) убраны — проверка перенесена в фильтры ИП и СНО.
-        var warnings = new List<string>();
         var fiscalSign = NormalizeFiscalSign(Get(lookup, "FiscalSign").Trim());
         var fiscalDrive = Get(lookup, "FiscalDriveNumber").Trim();
         var registrationNumber = Get(lookup, "RegistrationNumber").Trim();
@@ -279,6 +294,7 @@ public static class ReceiptMapper
             ElectronicSum = electronic,
             VatSum = vat,
             TaxationSystem = taxationSystem.Length > 0 ? taxationSystem : null,
+            ReceiptUrl = Models.ReceiptLink.ExtractFromRow(row),
             ValidationStatus = warnings.Count > 0 ? ValidationStatus.Warning : ValidationStatus.Valid,
             ValidationMessage = warnings.Count > 0 ? string.Join("; ", warnings) : null,
             SourceRowNumber = row.SourceLine,
@@ -581,20 +597,50 @@ public static class ReceiptMapper
         return "string";
     }
 
-    private static string ComputeCheckUid(Receipt receipt)
+    /// <summary>
+    /// Единый канонический ключ дубля для CSV/XLSX/XML:
+    /// ФН + ФД + ФП + ИНН + дата/время + сумма + тип операции.
+    /// Для неполных чеков (нет ФД, даты или суммы) дополнительно учитывается
+    /// хэш исходной строки, чтобы разные неполные чеки не сливались в один дубль.
+    /// </summary>
+    public static string BuildCheckUid(
+        string? fiscalDriveNumber,
+        long fiscalDocumentNumber,
+        string? fiscalSign,
+        string? taxpayerInn,
+        DateTime settlementDate,
+        decimal totalSum,
+        OperationType operationType,
+        string? rowHash = null)
     {
         var payload = string.Join("|",
-            receipt.FiscalDriveNumber,
-            receipt.FiscalDocumentNumber.ToString(CultureInfo.InvariantCulture),
-            receipt.FiscalSign,
-            receipt.TaxpayerInn,
-            receipt.SettlementDate.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture),
-            receipt.TotalSum.ToString("0.00", CultureInfo.InvariantCulture),
-            ((int)receipt.OperationType).ToString(CultureInfo.InvariantCulture));
+            fiscalDriveNumber ?? string.Empty,
+            fiscalDocumentNumber.ToString(CultureInfo.InvariantCulture),
+            fiscalSign ?? string.Empty,
+            taxpayerInn ?? string.Empty,
+            settlementDate.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture),
+            totalSum.ToString("0.00", CultureInfo.InvariantCulture),
+            ((int)operationType).ToString(CultureInfo.InvariantCulture));
+
+        if ((fiscalDocumentNumber <= 0 || settlementDate == default || totalSum <= 0)
+            && !string.IsNullOrEmpty(rowHash))
+        {
+            payload += "|ROW:" + rowHash;
+        }
 
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(payload));
         return Convert.ToHexString(hash);
     }
+
+    public static string ComputeCheckUid(Receipt receipt) => BuildCheckUid(
+        receipt.FiscalDriveNumber,
+        receipt.FiscalDocumentNumber,
+        receipt.FiscalSign,
+        receipt.TaxpayerInn,
+        receipt.SettlementDate,
+        receipt.TotalSum,
+        receipt.OperationType,
+        receipt.RowHash);
 
     private static string ComputeRowHash(IEnumerable<RawField> fields)
     {

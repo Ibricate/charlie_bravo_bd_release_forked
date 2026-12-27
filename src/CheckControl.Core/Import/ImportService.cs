@@ -223,6 +223,7 @@ public sealed class ImportService
             TotalRecords = package.TotalRecords,
             ImportedRecords = package.ImportedRecords,
             RejectedRecords = package.RejectedRecords,
+            DuplicateRecords = package.DuplicateRecords,
             Status = package.Status,
             Message = message,
             Errors = errors

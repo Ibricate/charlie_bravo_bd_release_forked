@@ -21,6 +21,9 @@ public sealed class ImportResult
 
     public int RejectedRecords { get; init; }
 
+    /// <summary>Повторных чеков, не добавленных в основной набор.</summary>
+    public int DuplicateRecords { get; init; }
+
     public PackageStatus Status { get; init; }
 
     public string Message { get; init; } = string.Empty;
@@ -36,17 +39,23 @@ public sealed class ImportResult
         Message = message
     };
 
-    public static ImportResult Duplicate(ImportPackage existing) => new()
+    public static ImportResult Duplicate(ImportPackage existing)
     {
-        Success = false,
-        IsDuplicate = true,
-        PackageId = existing.Id,
-        FileName = existing.FileName,
-        TotalRecords = existing.TotalRecords,
-        ImportedRecords = existing.ImportedRecords,
-        RejectedRecords = existing.RejectedRecords,
-        Status = existing.Status,
-        Message = $"Файл уже импортирован ранее: пакет №{existing.Id} «{existing.FileName}» " +
-                  $"от {existing.ImportedAt:dd.MM.yyyy HH:mm}. Удалите пакет, чтобы загрузить файл повторно."
-    };
+        var duplicateRows = existing.ImportedRecords + existing.DuplicateRecords;
+        return new ImportResult
+        {
+            Success = false,
+            IsDuplicate = true,
+            PackageId = existing.Id,
+            FileName = existing.FileName,
+            TotalRecords = existing.TotalRecords,
+            ImportedRecords = 0,
+            RejectedRecords = existing.RejectedRecords,
+            DuplicateRecords = duplicateRows,
+            Status = existing.Status,
+            Message = $"Файл уже импортирован ранее: пакет №{existing.Id} «{existing.FileName}» " +
+                      $"от {existing.ImportedAt:dd.MM.yyyy HH:mm}. Добавлено чеков: 0, повторов: {duplicateRows}. " +
+                      "Удалите пакет, чтобы загрузить файл повторно."
+        };
+    }
 }

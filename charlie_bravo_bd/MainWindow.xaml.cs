@@ -590,7 +590,7 @@ public partial class MainWindow : Window
                 {
                     var result = await Task.Run(() => _importService.ImportFile(path));
                     results.Add(result);
-                    if (result.Success && !result.IsDuplicate)
+                    if (result.Success && !result.IsDuplicate && result.ImportedRecords > 0)
                     {
                         importedPaths.Add(path);
                     }
@@ -617,13 +617,15 @@ public partial class MainWindow : Window
                 }
             }
 
-            var imported = results.Count(r => r.Success && !r.IsDuplicate);
-            var duplicates = results.Count(r => r.IsDuplicate);
-            var failed = results.Count - imported - duplicates;
+            var imported = results.Sum(r => r.ImportedRecords);
+            var duplicateFiles = results.Count(r => r.IsDuplicate);
+            var duplicates = results.Sum(r => r.DuplicateRecords);
+            var failed = results.Count(r => !r.Success && !r.IsDuplicate);
 
             var importSummary =
-                $"Импорт: файлов {files.Count}, загружено {imported}" +
+                $"Импорт: файлов {files.Count}, добавлено чеков {imported}" +
                 (duplicates > 0 ? $", повторов {duplicates}" : string.Empty) +
+                (duplicateFiles > 0 ? $" (повторных файлов {duplicateFiles})" : string.Empty) +
                 (failed > 0 ? $", ошибок {failed}" : string.Empty);
 
             if (importedPaths.Count == 0)
