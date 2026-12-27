@@ -412,7 +412,11 @@
                         <Button Style="{StaticResource PrimaryButton}" Content="Применить фильтры" Margin="8,0,0,0"
                                 Click="BtnApplyIpFilters_Click"
                                 ToolTip="Пересчитать проверку по заданному профилю ИП и галочкам СНО/НДС"/>
+                        <Button Style="{StaticResource DangerButton}" Content="Экспорт ошибок" Margin="8,0,0,0"
+                                Click="BtnExportIpErrors_Click"
+                                ToolTip="Сохранить найденные по фильтрам чеки с ошибками в исходном формате (XLSX/CSV/XML) со всеми колонками и ссылками"/>
                     </StackPanel>
+
                 </Grid>
 
                 <!-- ===== Сводка ===== -->

@@ -86,4 +86,57 @@ public static class ReceiptDeduplicator
 
         return summary;
     }
+
+    /// <summary>
+    /// Удаляет из БД все дубликаты чеков (оставляя только первую загруженную запись по ключу ФН+ФД+ФП / ФП+Дата+Сумма).
+    /// Возвращает количество удалённых дублей.
+    /// </summary>
+    public static int RemoveDuplicateReceiptsFromDatabase()
+    {
+        using var db = new CheckControlDbContext(CommonDatabase.CreateOptions<CheckControlDbContext>());
+
+        var all = db.Receipts.AsNoTracking()
+     .OrderBy(r => r.Id)
+     .Select(r => new
+     {
+         r.Id,
+         r.FiscalDriveNumber,
+         r.RegistrationNumber,
+         r.FiscalDocumentNumber,
+         r.FiscalSign,
+         r.SettlementDate,
+         r.TotalSum
+     })
+     .ToList();
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var duplicateIds = new List<long>();
+
+        foreach (var item in all)
+        {
+            string fullKey = BuildCanonicalKey(item.FiscalDriveNumber, item.RegistrationNumber, item.FiscalDocumentNumber, item.FiscalSign, item.SettlementDate, item.TotalSum);
+            string shortKey = BuildCanonicalKey(null, null, item.FiscalDocumentNumber, item.FiscalSign, item.SettlementDate, item.TotalSum);
+
+
+            if (seen.Contains(fullKey) || seen.Contains(shortKey))
+            {
+                duplicateIds.Add(item.Id);
+            }
+            else
+            {
+                seen.Add(fullKey);
+                seen.Add(shortKey);
+            }
+        }
+
+        if (duplicateIds.Count > 0)
+        {
+            db.SourceRequisites.Where(s => duplicateIds.Contains(s.ReceiptId)).ExecuteDelete();
+            db.Receipts.Where(r => duplicateIds.Contains(r.Id)).ExecuteDelete();
+        }
+
+        return duplicateIds.Count;
+    }
+
+
 }

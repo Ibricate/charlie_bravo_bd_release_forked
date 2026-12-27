@@ -284,6 +284,20 @@ public static class ReceiptMapper
         }
 
         var trimmed = text.Trim();
+
+        if (double.TryParse(trimmed.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var oaDate)
+            && oaDate > 20000 && oaDate < 100000)
+        {
+            try
+            {
+                value = DateTime.FromOADate(oaDate);
+                return true;
+            }
+            catch
+            {
+            }
+        }
+
         if (DateTime.TryParseExact(trimmed, DateFormats, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out value))
         {
             return true;
@@ -291,8 +305,9 @@ public static class ReceiptMapper
 
         var ru = new CultureInfo("ru-RU");
         return DateTime.TryParse(trimmed, ru, DateTimeStyles.AllowWhiteSpaces, out value)
-               || DateTime.TryParse(trimmed, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out value);
+            || DateTime.TryParse(trimmed, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out value);
     }
+
 
     public static bool TryParseMoney(string? text, out decimal value)
     {

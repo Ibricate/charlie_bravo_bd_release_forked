@@ -1,9 +1,10 @@
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 using DataVault.Core.Models;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Spreadsheet;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 
 namespace DataVault.Core.Recognition;
 
@@ -22,12 +23,27 @@ public sealed class RecognitionImportException : Exception
 }
 
 /// <summary>
-/// Чтение результатов распознавания из JSON и CSV. Поддерживаются как типовые английские
-/// имена полей, так и русские названия (ФД, ФПД, ФН, ККТ, ИНН, дата расчёта, сумма и т. д.).
+/// Чтение результатов распознавания из JSON, CSV и XLSX. Поддерживаются как типовые английские
+/// имена полей, так и русские названия (ФД, ФПД, ФН, ККТ, ИНН, дата расчёта, сумма и т. д.),
+/// а также выгрузки ОФД без строки заголовков.
 /// </summary>
 public static class RecognitionImportReader
 {
-    /// <summary>Читает файл результатов распознавания (JSON или CSV).</summary>
+    private static readonly string[] DefaultOfd41Headers =
+    {
+        "Дата/время", "Магазин", "Имя кассы", "Доп. комментарий по кассе",
+        "Адрес расчетов (тег 1009)", "РНМ", "Номер ФН", "ФП", "Номер документа",
+        "Тип ФД", "Номер смены", "Кассир", "ИНН кассира", "Номер чека за смену",
+        "Без НДС", "НДС 0%", "НДС 10%", "НДС 20%", "НДС 10/110", "НДС 20/120",
+        "НДС 5%", "НДС 7%", "НДС 5/105", "НДС 7/107", "НДС 22%", "НДС 22/122",
+        "Признак расчета", "Наличными", "Электронными", "Предоплата (аванс)",
+        "Зачет предоплаты (аванса)", "Постоплата(кредитами)", "Встречными представлениями",
+        "Итого", "Тип налогообложения", "ИНН покупателя", "Покупатель",
+        "Способ расчёта", "Доп. идентификатор предмета расчета (тег 1191)",
+        "Посмотреть чек", "Статус чека в ФНС"
+    };
+
+    /// <summary>Читает файл результатов распознавания (JSON, CSV или XLSX).</summary>
     public static RecognitionBatchInput ReadFile(string path)
     {
         if (string.IsNullOrWhiteSpace(path))
@@ -137,14 +153,13 @@ public static class RecognitionImportReader
                 return batch;
             }
 
-            // Объект без массива records может быть одной распознанной записью.
             var single = ReadRecord(root, 1);
             batch.Records.Add(single);
             return batch;
         }
     }
 
-    /// <summary>Читает CSV-строку с результатами распознавания.</summary>
+    /// <summary>Читает CSV-строку с результатами распознавания (поддерживает файлы с шапкой и без шапки).</summary>
     public static RecognitionBatchInput ReadCsv(string csv, string? sourceName = null)
     {
         var parsed = CsvFileReader.Parse(csv);
@@ -165,21 +180,31 @@ public static class RecognitionImportReader
             RecognizedAt = DateTime.Now
         };
 
-        var header = parsed.Rows[0].Values;
+        var firstRow = parsed.Rows[0].Values
+            .Select(v => v.Trim().TrimStart('\uFEFF'))
+            .ToList();
+
+        bool hasHeader = firstRow.Count == 0 || !RecognitionValueParser.TryParseDate(firstRow[0], out _);
+        var header = hasHeader
+            ? firstRow
+            : Enumerable.Range(0, firstRow.Count)
+                .Select(i => i < DefaultOfd41Headers.Length ? DefaultOfd41Headers[i] : $"Колонка_{i + 1}")
+                .ToList();
+        int dataStartIndex = hasHeader ? 1 : 0;
+
         ApplySourceDefaults(batch, header);
 
-        for (var rowIndex = 1; rowIndex < parsed.Rows.Count; rowIndex++)
+        for (var rowIndex = dataStartIndex; rowIndex < parsed.Rows.Count; rowIndex++)
         {
             var row = parsed.Rows[rowIndex];
             if (row.Values.Count > 0 && IsTotalsRow(row.Values[0]))
             {
-                // Итоговая строка выгрузки ОФД («Итого:; ...») не является чеком.
                 continue;
             }
 
             var draft = new RecognitionDraft
             {
-                RecordNumber = rowIndex,
+                RecordNumber = hasHeader ? rowIndex : rowIndex + 1,
                 SourceFileName = batch.SourceName
             };
 
@@ -269,6 +294,7 @@ public static class RecognitionImportReader
                 Format = RecognitionSourceFormat.Xlsx,
                 RecognizedAt = DateTime.Now
             };
+
             ApplySourceDefaults(batch, headerNames);
 
             for (var rowIndex = 1; rowIndex < rows.Count; rowIndex++)
@@ -278,7 +304,6 @@ public static class RecognitionImportReader
                     && cells.TryGetValue(headerColumns[0], out var firstCell)
                     && IsTotalsRow(firstCell))
                 {
-                    // Итоговая строка выгрузки ОФД («Итого:; ...») не является чеком.
                     continue;
                 }
 
@@ -348,8 +373,8 @@ public static class RecognitionImportReader
 
         var hasInnColumn = headerNames.Any(h => FieldAliases.Resolve(h) == "inn");
         var looksLikeOfd = normalized.Contains("датавремя")
-                           && normalized.Contains("итого")
-                           && (normalized.Contains("типналогообложения") || normalized.Contains("рнм"));
+            && normalized.Contains("итого")
+            && (normalized.Contains("типналогообложения") || normalized.Contains("рнм"));
 
         if (looksLikeOfd && !hasInnColumn)
         {
@@ -390,17 +415,21 @@ public static class RecognitionImportReader
                 return value == "1" ? "TRUE" : "FALSE";
             }
 
+            if (decimal.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var dec)
+                && dec >= 0 && dec == Math.Truncate(dec))
+            {
+                return dec.ToString("F0", CultureInfo.InvariantCulture);
+            }
+
             return value;
         }
 
         if (cell.StyleIndex is not null
             && IsDateFormat(stylesheet, cell.StyleIndex.Value)
-            && double.TryParse(value, System.Globalization.NumberStyles.Float,
-                System.Globalization.CultureInfo.InvariantCulture, out var oaDate)
+            && double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var oaDate)
             && oaDate is > 0 and < 2958466)
         {
-            return DateTime.FromOADate(oaDate).ToString("dd.MM.yyyy HH:mm:ss",
-                System.Globalization.CultureInfo.InvariantCulture);
+            return DateTime.FromOADate(oaDate).ToString("dd.MM.yyyy HH:mm:ss", CultureInfo.InvariantCulture);
         }
 
         return value;

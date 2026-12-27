@@ -52,6 +52,7 @@ public partial class MainWindow : Window
 
         RefreshAll();
         InitializeModules();
+
     }
 
     private readonly string _analyticsConnectionString =
@@ -105,7 +106,7 @@ public partial class MainWindow : Window
             var analyticsService = new AnalyticsService(_analyticsConnectionString);
             var exportService = new AnalyticsExportService(_analyticsConnectionString);
 
-            var data = await analyticsService.LoadDashboardAsync(dateFrom, dateTo);
+            var data = await analyticsService.LoadDashboardAsync(dateFrom.Year, ChartGroupingMode.ByMonths);
             await exportService.ExportToCsvAndSaveSnapshotAsync(data, dateFrom, dateTo, dialog.FileName);
 
             TxtExportStatus.Text = $"Готово: отчёт за {dateFrom:dd.MM.yyyy} — {dateTo:dd.MM.yyyy} сохранён в {dialog.FileName}.";
@@ -199,22 +200,44 @@ public partial class MainWindow : Window
         ChkVat5_105, ChkVat7_107, ChkVat10_110, ChkVat20_120, ChkVat22_122
     };
 
+    private bool _suppressVatCheckboxSync;
+
     private void ChkVatRate_Click(object sender, RoutedEventArgs e)
     {
+        if (_suppressVatCheckboxSync) return;
+
         // Если нажали на любой процент НДС и поставили галочку —
         // автоматически включаем главную галочку "ИП является плательщиком НДС"
         if (sender is CheckBox cb && cb.IsChecked == true)
         {
-            ChkIsVatPayer.IsChecked = true;
+            _suppressVatCheckboxSync = true;
+            try
+            {
+                ChkIsVatPayer.IsChecked = true;
+            }
+            finally
+            {
+                _suppressVatCheckboxSync = false;
+            }
         }
     }
 
     private void ChkIsVatPayer_Unchecked(object sender, RoutedEventArgs e)
     {
-        // Нельзя оставить выбранные проценты без включённого НДС — снимаем все ставки
-        foreach (var cb in AllVatCheckBoxes)
+        if (_suppressVatCheckboxSync) return;
+
+        // Снимаем все ставки НДС без повторного срабатывания событий
+        _suppressVatCheckboxSync = true;
+        try
         {
-            cb.IsChecked = false;
+            foreach (var cb in AllVatCheckBoxes)
+            {
+                cb.IsChecked = false;
+            }
+        }
+        finally
+        {
+            _suppressVatCheckboxSync = false;
         }
     }
 
@@ -228,10 +251,8 @@ public partial class MainWindow : Window
 
     private IpProfileConfig BuildCurrentIpProfile()
     {
-        var allowedRates = GetCheckedVatRates();
-        bool isVatPayer = ChkIsVatPayer.IsChecked == true || allowedRates.Count > 0;
-        if (isVatPayer && ChkIsVatPayer.IsChecked != true)
-            ChkIsVatPayer.IsChecked = true;
+        bool isVatPayer = ChkIsVatPayer.IsChecked == true;
+        var allowedRates = isVatPayer ? GetCheckedVatRates() : new List<string>();
 
         return new IpProfileConfig
         {
@@ -242,6 +263,7 @@ public partial class MainWindow : Window
             AllowedVatRates = allowedRates
         };
     }
+
 
     private HashSet<string> GetCheckedSnos()
     {
@@ -708,6 +730,50 @@ public partial class MainWindow : Window
         IncludeDuplicates = ChkExportWarnings.IsChecked == true
     };
 
+    private async void BtnExportIpErrors_Click(object sender, RoutedEventArgs e)
+    {
+        await ExportFilteredIpErrorsAsync(packageId: null);
+    }
+
+    private async Task ExportFilteredIpErrorsAsync(int? packageId)
+    {
+        if (_isExporting) return;
+
+        if (_lastFilterResult is null)
+        {
+            ApplyIpFilters();
+        }
+
+        var errorIds = _lastFilterResult!.ErrorRows
+            .Select(r => r.ReceiptId)
+            .Distinct()
+            .ToList();
+
+        if (errorIds.Count == 0)
+        {
+            const string msg = "Чеков с ошибками ни при импорте, ни по фильтрам ИП/СНО/НДС не найдено.";
+            MessageBox.Show(this, msg, "Экспорт ошибок", MessageBoxButton.OK, MessageBoxImage.Information);
+            TxtStatus.Text = msg;
+            return;
+        }
+
+        var folderDialog = new OpenFolderDialog
+        {
+            Title = $"Выберите папку для сохранения чеков с ошибками ({errorIds.Count} шт.)",
+            Multiselect = false
+        };
+
+        if (folderDialog.ShowDialog(this) != true)
+        {
+            return;
+        }
+
+        var directory = folderDialog.FolderName;
+        await RunExportAsync(
+            () => _exportService.ExportByReceiptIdsAsync(errorIds, directory, packageId),
+            "Экспорт чеков с ошибками (с сохранением исходной структуры и ссылок)");
+    }
+
     private async void BtnExportErrors_Click(object sender, RoutedEventArgs e)
     {
         if (_isExporting)
@@ -718,13 +784,14 @@ public partial class MainWindow : Window
         var options = BuildExportOptions();
         var selected = GridPackages.SelectedItem as ImportPackage;
 
-        if (selected is not null && !HasExportableRows(selected.Id, options))
+        // Если технических ошибок импорта нет — автоматически выгружаем нарушения, найденные фильтрами ИП/СНО/НДС
+        bool hasImportErrors = selected is not null
+            ? HasExportableRows(selected.Id, options)
+            : GridPackages.Items.OfType<ImportPackage>().Any(p => HasExportableRows(p.Id, options));
+
+        if (!hasImportErrors)
         {
-            var hint = options.IncludeWarnings
-                ? "В пакете нет ни чеков с ошибками, ни предупреждений, ни дубликатов."
-                : "В пакете нет чеков с ошибками. Если нужны также предупреждения и дубликаты — отметьте флажок «включая предупреждения и дубликаты».";
-            MessageBox.Show(this, hint, "Экспорт ошибок", MessageBoxButton.OK, MessageBoxImage.Information);
-            TxtStatus.Text = hint;
+            await ExportFilteredIpErrorsAsync(selected?.Id);
             return;
         }
 
@@ -787,7 +854,6 @@ public partial class MainWindow : Window
             () => _exportService.ExportPackageAsync(packageId, outputPath, options),
             "Экспорт чеков с ошибками");
     }
-
     private async Task RunExportAsync(Func<Task<ErrorExportResult>> export, string title)
     {
         _isExporting = true;

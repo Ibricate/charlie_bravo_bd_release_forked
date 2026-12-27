@@ -1,3 +1,4 @@
+using System;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using FileCheck.Core.Models;
@@ -31,6 +32,12 @@ internal static class FieldValueValidator
             }
 
             return;
+        }
+
+        // Нормализация числовых значений из Excel (2045.0 -> 2045, 2.505250612E9 -> 2505250612)
+        if (rule.DataType is FieldDataType.Integer or FieldDataType.Inn or FieldDataType.Fpd or FieldDataType.Fn or FieldDataType.Kkt)
+        {
+            value = NormalizeExcelInteger(value);
         }
 
         var minLength = rule.MinLength ?? 0;
@@ -78,7 +85,7 @@ internal static class FieldValueValidator
                 break;
 
             case FieldDataType.Date:
-                if (!ValueParsers.TryParseDate(value, out _))
+                if (!TryParseExcelOaDate(value) && !ValueParsers.TryParseDate(value, out _))
                 {
                     TypeError(issues, rule, fieldName, value, recordNumber, lineNumber);
                     return;
@@ -181,6 +188,41 @@ internal static class FieldValueValidator
                     value);
             }
         }
+    }
+
+    private static string NormalizeExcelInteger(string value)
+    {
+        if (IsAsciiDigits(value, 1, 30))
+        {
+            return value;
+        }
+
+        if (decimal.TryParse(value.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var dec) &&
+            dec >= 0 && dec == Math.Truncate(dec))
+        {
+            return dec.ToString("F0", CultureInfo.InvariantCulture);
+        }
+
+        return value;
+    }
+
+    private static bool TryParseExcelOaDate(string text)
+    {
+        if (double.TryParse(text.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var oa) &&
+            oa > 20000 && oa < 100000)
+        {
+            try
+            {
+                _ = DateTime.FromOADate(oa);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        return false;
     }
 
     private static void TypeError(

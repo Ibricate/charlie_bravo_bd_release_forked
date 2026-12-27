@@ -272,6 +272,13 @@ public static class XlsxFileParser
             return DateTime.FromOADate(oaDate).ToString("dd.MM.yyyy HH:mm:ss", CultureInfo.InvariantCulture);
         }
 
+        if (decimal.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var dec)
+            && dec >= 0 && dec == Math.Truncate(dec))
+        {
+            return dec.ToString("F0", CultureInfo.InvariantCulture);
+        }
+
+
         return value;
     }
 

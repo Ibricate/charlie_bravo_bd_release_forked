@@ -31,6 +31,20 @@ public static class ReceiptFileParser
         };
     }
 
+    private static readonly string[] DefaultOfd41Headers =
+{
+        "Дата/время", "Магазин", "Имя кассы", "Доп. комментарий по кассе",
+        "Адрес расчетов (тег 1009)", "РНМ", "Номер ФН", "ФП", "Номер документа",
+        "Тип ФД", "Номер смены", "Кассир", "ИНН кассира", "Номер чека за смену",
+        "Без НДС", "НДС 0%", "НДС 10%", "НДС 20%", "НДС 10/110", "НДС 20/120",
+        "НДС 5%", "НДС 7%", "НДС 5/105", "НДС 7/107", "НДС 22%", "НДС 22/122",
+        "Признак расчета", "Наличными", "Электронными", "Предоплата (аванс)",
+        "Зачет предоплаты (аванса)", "Постоплата(кредитами)", "Встречными представлениями",
+        "Итого", "Тип налогообложения", "ИНН покупателя", "Покупатель",
+        "Способ расчёта", "Доп. идентификатор предмета расчета (тег 1191)",
+        "Посмотреть чек", "Статус чека в ФНС"
+    };
+
     private static ParsedFile ParseCsv(string path)
     {
         var text = ReadText(path, out _);
@@ -46,14 +60,23 @@ public static class ReceiptFileParser
             throw new FormatException("Файл не содержит данных.");
         }
 
-        var header = rows[0]
+        var firstRow = rows[0]
             .Select(h => h.Trim().TrimStart('\uFEFF'))
             .ToList();
 
-        if (header.All(string.IsNullOrWhiteSpace))
+        if (firstRow.All(string.IsNullOrWhiteSpace))
         {
             throw new FormatException("Не найдена строка заголовков CSV.");
         }
+
+        // Если первая ячейка — дата, значит в CSV нет шапки заголовков
+        bool hasHeader = !ReceiptMapper.TryParseDate(firstRow[0], out _);
+        var header = hasHeader
+            ? firstRow
+            : Enumerable.Range(0, firstRow.Count)
+                .Select(i => i < DefaultOfd41Headers.Length ? DefaultOfd41Headers[i] : $"Колонка_{i + 1}")
+                .ToList();
+        int dataStartIndex = hasHeader ? 1 : 0;
 
         var parsed = new ParsedFile
         {
@@ -61,12 +84,11 @@ public static class ReceiptFileParser
             SourceName = "CSV-файл"
         };
 
-        for (var rowIndex = 1; rowIndex < rows.Count; rowIndex++)
+        for (var rowIndex = dataStartIndex; rowIndex < rows.Count; rowIndex++)
         {
             var values = rows[rowIndex];
             if (values.Count > 0 && IsTotalsRow(values[0]))
             {
-                // Итоговая строка выгрузки ОФД («Итого:; ...») не является чеком.
                 continue;
             }
 
@@ -103,6 +125,7 @@ public static class ReceiptFileParser
 
         return parsed;
     }
+
 
     private static ParsedFile ParseXlsx(string path)
     {
@@ -248,6 +271,13 @@ public static class ReceiptFileParser
             {
                 return value == "1" ? "TRUE" : "FALSE";
             }
+
+            if (decimal.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var dec)
+                && dec >= 0 && dec == Math.Truncate(dec))
+            {
+                return dec.ToString("F0", CultureInfo.InvariantCulture);
+            }
+
 
             return value;
         }

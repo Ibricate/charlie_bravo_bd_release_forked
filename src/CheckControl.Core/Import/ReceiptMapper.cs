@@ -119,12 +119,6 @@ public static class ReceiptMapper
         {
             "СНО", "Система налогообложения", "Тип налогообложения",
             "TaxationSystem", "TaxSystem"
-        },
-        ["ReceiptUrl"] = new[]
-        {
-            "Ссылка на чек", "Ссылка на чек ОФД", "СсылкаНаЧек", "Ссылка", "URL чека", "Адрес чека",
-            "Посмотреть чек",
-            "ReceiptUrl", "CheckUrl", "ReceiptLink", "CheckLink", "Url", "Link"
         }
     };
 
@@ -186,70 +180,29 @@ public static class ReceiptMapper
             }
         }
 
-        if (lookup.Count == 0)
-        {
-            error = "строка не содержит распознанных полей";
-            return null;
-        }
-
-        // Если CSV пришёл без шапки заголовков (стандартный формат ОФД),
-        // читаем колонки строго по индексам, чтобы не перепутать СНО и сумму.
-        if (row.Fields.Count >= 35 && TryParseDate(row.Fields[0].Value, out _))
-        {
-            void SetByIndex(string canonical, int index)
-            {
-                if (index < row.Fields.Count)
-                {
-                    var aliasKey = Normalize(AliasTable[canonical][0]);
-                    lookup[aliasKey] = row.Fields[index].Value;
-                }
-            }
-
-            SetByIndex("SettlementDate", 0);        // Дата/время
-            SetByIndex("ShopName", 1);              // Магазин
-            SetByIndex("CashRegisterName", 2);      // Имя кассы
-            SetByIndex("SettlementAddress", 4);     // Адрес расчетов
-            SetByIndex("FiscalDocType", 5);         // Тип ФД
-            SetByIndex("RegistrationNumber", 6);    // РНМ
-            SetByIndex("FiscalDriveNumber", 7);     // Номер ФН
-            SetByIndex("ShiftNumber", 8);           // Номер смены
-            SetByIndex("FiscalSign", 9);            // ФП
-            SetByIndex("CashierName", 10);          // Кассир
-            SetByIndex("CashierInn", 11);           // ИНН кассира
-            SetByIndex("FiscalDocumentNumber", 12); // Номер документа (ФД)
-            SetByIndex("OperationType", 26);        // Признак расчета
-            SetByIndex("CashSum", 27);              // Наличными
-            SetByIndex("ElectronicSum", 28);        // Электронными
-            SetByIndex("TotalSum", 33);             // Итого
-            SetByIndex("TaxationSystem", 38);       // Тип налогообложения
-        }
-
-        // При импорте проверяется только дубль; отсутствие любых реквизитов
-        // не блокирует сохранение чека и фиксируется предупреждением.
-        var warnings = new List<string>();
-
         var fdText = OnlyDigits(Get(lookup, "FiscalDocumentNumber"));
         if (!long.TryParse(fdText, out var fiscalDocumentNumber) || fiscalDocumentNumber <= 0)
         {
-            fiscalDocumentNumber = 0;
-            warnings.Add("не указан номер фискального документа (ФД)");
+            error = "не указан номер фискального документа (ФД)";
+            return null;
         }
 
         var dateText = Get(lookup, "SettlementDate");
         if (!TryParseDate(dateText, out var settlementDate))
         {
-            settlementDate = default;
-            warnings.Add($"не удалось прочитать дату расчёта «{dateText}»");
+            error = $"не удалось прочитать дату расчёта «{dateText}»";
+            return null;
         }
 
         var totalText = Get(lookup, "TotalSum");
-        if (!TryParseMoney(totalText, out var total) || total < 0)
+        if (!TryParseMoney(totalText, out var total) || total <= 0)
         {
-            total = 0m;
-            warnings.Add($"не удалось прочитать сумму чека «{totalText}»");
+            error = $"не удалось прочитать сумму чека «{totalText}»";
+            return null;
         }
 
-        // Жёсткие проверки (ФПД, ФН, ККТ, ИНН) убраны — проверка перенесена в фильтры ИП и СНО.
+        // Жёсткие проверки перенесены в фильтры ИП и СНО; при импорте чек загружается без предупреждений.
+        var warnings = new List<string>();
         var fiscalSign = NormalizeFiscalSign(Get(lookup, "FiscalSign").Trim());
         var fiscalDrive = Get(lookup, "FiscalDriveNumber").Trim();
         var registrationNumber = Get(lookup, "RegistrationNumber").Trim();
@@ -294,7 +247,6 @@ public static class ReceiptMapper
             ElectronicSum = electronic,
             VatSum = vat,
             TaxationSystem = taxationSystem.Length > 0 ? taxationSystem : null,
-            ReceiptUrl = Models.ReceiptLink.ExtractFromRow(row),
             ValidationStatus = warnings.Count > 0 ? ValidationStatus.Warning : ValidationStatus.Valid,
             ValidationMessage = warnings.Count > 0 ? string.Join("; ", warnings) : null,
             SourceRowNumber = row.SourceLine,
@@ -310,7 +262,6 @@ public static class ReceiptMapper
             var value = field.Value.Length > MaxRequisiteValueLength
                 ? field.Value[..MaxRequisiteValueLength]
                 : field.Value;
-
             receipt.Requisites.Add(new SourceRequisite
             {
                 OrdinalPosition = i + 1,
@@ -597,50 +548,38 @@ public static class ReceiptMapper
         return "string";
     }
 
-    /// <summary>
-    /// Единый канонический ключ дубля для CSV/XLSX/XML:
-    /// ФН + ФД + ФП + ИНН + дата/время + сумма + тип операции.
-    /// Для неполных чеков (нет ФД, даты или суммы) дополнительно учитывается
-    /// хэш исходной строки, чтобы разные неполные чеки не сливались в один дубль.
-    /// </summary>
     public static string BuildCheckUid(
-        string? fiscalDriveNumber,
-        long fiscalDocumentNumber,
-        string? fiscalSign,
-        string? taxpayerInn,
-        DateTime settlementDate,
-        decimal totalSum,
-        OperationType operationType,
-        string? rowHash = null)
+    string? fiscalDriveNumber,
+    long fiscalDocumentNumber,
+    string? fiscalSign,
+    string? taxpayerInn,
+    DateTime settlementDate,
+    decimal totalSum,
+    OperationType operationType)
     {
         var payload = string.Join("|",
-            fiscalDriveNumber ?? string.Empty,
+            (fiscalDriveNumber ?? string.Empty).Trim(),
             fiscalDocumentNumber.ToString(CultureInfo.InvariantCulture),
-            fiscalSign ?? string.Empty,
-            taxpayerInn ?? string.Empty,
+            (fiscalSign ?? string.Empty).Trim(),
+            (taxpayerInn ?? string.Empty).Trim(),
             settlementDate.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture),
             totalSum.ToString("0.00", CultureInfo.InvariantCulture),
             ((int)operationType).ToString(CultureInfo.InvariantCulture));
-
-        if ((fiscalDocumentNumber <= 0 || settlementDate == default || totalSum <= 0)
-            && !string.IsNullOrEmpty(rowHash))
-        {
-            payload += "|ROW:" + rowHash;
-        }
-
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(payload));
         return Convert.ToHexString(hash);
     }
 
-    public static string ComputeCheckUid(Receipt receipt) => BuildCheckUid(
-        receipt.FiscalDriveNumber,
-        receipt.FiscalDocumentNumber,
-        receipt.FiscalSign,
-        receipt.TaxpayerInn,
-        receipt.SettlementDate,
-        receipt.TotalSum,
-        receipt.OperationType,
-        receipt.RowHash);
+    public static string ComputeCheckUid(Receipt receipt)
+    {
+        return BuildCheckUid(
+            receipt.FiscalDriveNumber,
+            receipt.FiscalDocumentNumber,
+            receipt.FiscalSign,
+            receipt.TaxpayerInn,
+            receipt.SettlementDate,
+            receipt.TotalSum,
+            receipt.OperationType);
+    }
 
     private static string ComputeRowHash(IEnumerable<RawField> fields)
     {
@@ -665,12 +604,14 @@ public static class ReceiptMapper
                 set.Add(key);
             }
         }
+
         return set;
     }
 
     private static Dictionary<string, string> BuildAliasMap()
     {
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
+
         foreach (var (canonical, aliases) in AliasTable)
         {
             foreach (var alias in aliases)
@@ -682,6 +623,7 @@ public static class ReceiptMapper
                 }
             }
         }
+
         return map;
     }
 }

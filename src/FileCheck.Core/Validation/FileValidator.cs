@@ -12,6 +12,20 @@ public static class FileValidator
     /// <summary>Максимальный размер проверяемого файла (100 МБ).</summary>
     public const long MaxFileSizeBytes = 100L * 1024 * 1024;
 
+    private static readonly string[] DefaultOfd41Headers =
+    {
+        "Дата/время", "Магазин", "Имя кассы", "Доп. комментарий по кассе",
+        "Адрес расчетов (тег 1009)", "РНМ", "Номер ФН", "ФП", "Номер документа",
+        "Тип ФД", "Номер смены", "Кассир", "ИНН кассира", "Номер чека за смену",
+        "Без НДС", "НДС 0%", "НДС 10%", "НДС 20%", "НДС 10/110", "НДС 20/120",
+        "НДС 5%", "НДС 7%", "НДС 5/105", "НДС 7/107", "НДС 22%", "НДС 22/122",
+        "Признак расчета", "Наличными", "Электронными", "Предоплата (аванс)",
+        "Зачет предоплаты (аванса)", "Постоплата(кредитами)", "Встречными представлениями",
+        "Итого", "Тип налогообложения", "ИНН покупателя", "Покупатель",
+        "Способ расчёта", "Доп. идентификатор предмета расчета (тег 1191)",
+        "Посмотреть чек", "Статус чека в ФНС"
+    };
+
     /// <summary>
     /// Проверяет файл и возвращает несохранённый результат (<see cref="ValidationRun"/>).
     /// Исключения: файл не найден, превышен размер, формат файла не соответствует профилю.
@@ -155,17 +169,26 @@ public static class FileValidator
 
         var headerRow = rows[0];
         var headerLine = headerRow.LineNumber;
-        var header = headerRow.Values
+        var firstRowValues = headerRow.Values
             .Select(v => v.Trim().TrimStart('\uFEFF').Trim())
             .ToList();
 
-        if (header.All(string.IsNullOrWhiteSpace))
+        if (firstRowValues.All(string.IsNullOrWhiteSpace))
         {
             run.StructureValid = false;
             run.StructureSummary = structurePrefix + " · заголовок не найден";
             issues.Error(IssueScope.Structure, errorCodePrefix + "_HEADER_MISSING", "Не найдена строка заголовков файла.", lineNumber: headerLine);
             return;
         }
+
+        // Проверяем: если первая ячейка уже является датой, то шапки в файле нет
+        bool hasHeader = !ValueParsers.TryParseDate(firstRowValues[0], out _);
+        var header = hasHeader
+            ? firstRowValues
+            : Enumerable.Range(0, firstRowValues.Count)
+                .Select(i => i < DefaultOfd41Headers.Length ? DefaultOfd41Headers[i] : $"Колонка {i + 1}")
+                .ToList();
+        int dataStartIndex = hasHeader ? 1 : 0;
 
         // Пустые и повторяющиеся колонки — предупреждения структуры заголовка.
         var seenColumns = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -247,7 +270,7 @@ public static class FileValidator
         }
 
         var recordNumber = 0;
-        foreach (var row in rows.Skip(1))
+        foreach (var row in rows.Skip(dataStartIndex))
         {
             // Итоговая строка выгрузки ОФД («Итого:; ...») не является записью.
             if (row.Values.Count > 0 && row.Values[0].Trim().StartsWith("Итого", StringComparison.OrdinalIgnoreCase))
@@ -389,6 +412,7 @@ public static class FileValidator
                 int? line = field.LineNumber > 0
                     ? field.LineNumber
                     : record.LineNumber > 0 ? record.LineNumber : null;
+
                 FieldValueValidator.Validate(field.Value, rule, recordNumber, line, issues);
             }
 
@@ -429,15 +453,12 @@ public static class FileValidator
     private static void Finish(ValidationRun run, IssueCollector collector)
     {
         collector.AddTruncatedNotice();
-
         run.ErrorsCount = collector.Errors;
         run.WarningsCount = collector.Warnings;
         run.Issues = collector.Issues.ToList();
-
         run.ErrorMessage = collector.StructureErrors.Count > 0
             ? Truncate(string.Join(Environment.NewLine, collector.StructureErrors.Take(10)), 4000)
             : run.StructureValid ? null : "Структура файла нарушена.";
-
         run.Status = !run.StructureValid || run.ErrorsCount > 0
             ? RunStatus.Failed
             : run.WarningsCount > 0

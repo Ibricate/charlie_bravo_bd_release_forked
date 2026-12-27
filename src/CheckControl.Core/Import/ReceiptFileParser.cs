@@ -44,14 +44,17 @@ public static class ReceiptFileParser
             throw new FormatException("Файл не содержит данных.");
         }
 
-        var header = rows[0]
+        var firstRow = rows[0]
             .Select(h => h.Trim().TrimStart('\uFEFF'))
             .ToList();
 
-        if (header.All(string.IsNullOrWhiteSpace))
+        if (firstRow.All(string.IsNullOrWhiteSpace))
         {
             throw new FormatException("Не найдена строка заголовков CSV.");
         }
+
+        // Автоопределение: есть ли шапка в CSV или первая строка уже является чеком
+        var (header, dataStartIndex) = CsvHeaderResolver.Resolve(firstRow);
 
         var parsed = new ParsedFile
         {
@@ -59,7 +62,7 @@ public static class ReceiptFileParser
             SourceName = "CSV-файл"
         };
 
-        for (var rowIndex = 1; rowIndex < rows.Count; rowIndex++)
+        for (var rowIndex = dataStartIndex; rowIndex < rows.Count; rowIndex++)
         {
             var values = rows[rowIndex];
             if (values.Count > 0 && IsTotalsRow(values[0]))

@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Globalization;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -15,15 +16,24 @@ public class AnalyticsWindow : Window
     private readonly AnalyticsService _service;
     private readonly AnalyticsExportService _exportService;
     private AnalyticsDashboardData? _currentData;
+    private bool _suppressFilterEvents;
 
-    private readonly DatePicker _dpFrom = new() { Width = 130, Margin = new Thickness(0, 0, 12, 0) };
-    private readonly DatePicker _dpTo = new() { Width = 130, Margin = new Thickness(0, 0, 16, 0) };
+    private readonly ComboBox _cbMode = new() { Width = 150, Margin = new Thickness(0, 0, 10, 0) };
+    private readonly ComboBox _cbYear = new() { Width = 85, Margin = new Thickness(0, 0, 10, 0) };
+    private readonly ComboBox _cbShop = new() { Width = 190, Margin = new Thickness(0, 0, 10, 0) };
+    private readonly ComboBox _cbCashbox = new() { Width = 190, Margin = new Thickness(0, 0, 14, 0) };
 
-    private readonly TextBlock _txtPeriodTurnover = new() { Text = "0,00 руб.", FontSize = 20, FontWeight = FontWeights.Bold };
-    private readonly TextBlock _txtYearLabel = new() { Text = "Оборот за год", Foreground = Brushes.Gray };
+    private readonly TextBlock _txtYearLabel = new() { Text = "Общий показатель за год", Foreground = Brushes.Gray };
     private readonly TextBlock _txtYearTurnover = new() { Text = "0,00 руб.", FontSize = 20, FontWeight = FontWeights.Bold, Foreground = Brushes.DarkBlue };
+    private readonly TextBlock _txtPeriodLabel = new() { Text = "Выручка за выбранный срез", Foreground = Brushes.Gray };
+    private readonly TextBlock _txtPeriodTurnover = new() { Text = "0,00 руб.", FontSize = 20, FontWeight = FontWeights.Bold };
     private readonly TextBlock _txtCash = new() { Text = "0,00 руб. (0%)", FontSize = 18, FontWeight = FontWeights.Bold, Foreground = Brushes.DarkGreen };
     private readonly TextBlock _txtCashless = new() { Text = "0,00 руб. (0%)", FontSize = 18, FontWeight = FontWeights.Bold, Foreground = Brushes.Purple };
+
+    private readonly ColumnDefinition _colCashBar = new() { Width = new GridLength(1, GridUnitType.Star) };
+    private readonly ColumnDefinition _colCashlessBar = new() { Width = new GridLength(1, GridUnitType.Star) };
+    private readonly TextBlock _txtCashBarLabel = new() { Text = "Наличные: 0%", Foreground = Brushes.White, FontWeight = FontWeights.Bold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _txtCashlessBarLabel = new() { Text = "Безналичные: 0%", Foreground = Brushes.White, FontWeight = FontWeights.Bold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
 
     private readonly TextBox _tbLimitName = new() { Width = 180, Margin = new Thickness(0, 0, 8, 0), Text = "Лимит выручки" };
     private readonly ComboBox _cbLimitSno = new() { Width = 140, Margin = new Thickness(0, 0, 8, 0) };
@@ -32,59 +42,113 @@ public class AnalyticsWindow : Window
     private readonly TextBox _tbWarnPercent = new() { Width = 55, Margin = new Thickness(0, 0, 8, 0), Text = "80" };
 
     private readonly StackPanel _limitsPanel = new();
-    private readonly StackPanel _chartPanel = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Bottom, Height = 190 };
-    private readonly DataGrid _dgMonths = new() { AutoGenerateColumns = false, IsReadOnly = true, Height = 180 };
-    private readonly DataGrid _dgSno = new() { AutoGenerateColumns = false, IsReadOnly = true, Height = 180 };
+    private readonly GroupBox _gbBarChart = new() { Header = "Диаграмма динамики выручки (доля в % и сумма)", Padding = new Thickness(10), Margin = new Thickness(0, 0, 0, 12) };
+    private readonly StackPanel _chartPanel = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Bottom, Height = 205 };
+    private readonly DataGrid _dgPeriods = new() { AutoGenerateColumns = false, IsReadOnly = true, Height = 175 };
+    private readonly DataGrid _dgSno = new() { AutoGenerateColumns = false, IsReadOnly = true, Height = 175 };
 
     public AnalyticsWindow(string connectionString = "")
     {
         Title = "Аналитика оборотов и контроль лимитов (Charlie)";
-        Width = 1120;
-        Height = 760;
+        Width = 1220;
+        Height = 820;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Background = Brushes.White;
 
         _service = new AnalyticsService(connectionString);
         _exportService = new AnalyticsExportService(connectionString);
 
-        _dpFrom.SelectedDate = new DateTime(2026, 1, 1);
-        _dpTo.SelectedDate = new DateTime(2026, 12, 31);
-
+        InitControls();
         BuildUi();
 
+        _cbMode.SelectionChanged += async (_, _) => { if (!_suppressFilterEvents) await SafeRefreshAsync(); };
+        _cbYear.SelectionChanged += async (_, _) => { if (!_suppressFilterEvents) await SafeRefreshAsync(); };
+        _cbShop.SelectionChanged += async (_, _) => { if (!_suppressFilterEvents) await SafeRefreshAsync(); };
+        _cbCashbox.SelectionChanged += async (_, _) => { if (!_suppressFilterEvents) await SafeRefreshAsync(); };
+
         Loaded += async (_, _) => await SafeRefreshAsync();
+    }
+
+    private void InitControls()
+    {
+        _cbMode.Items.Add(new ComboBoxItem { Content = "По месяцам", Tag = ChartGroupingMode.ByMonths });
+        _cbMode.Items.Add(new ComboBoxItem { Content = "По кварталам", Tag = ChartGroupingMode.ByQuarters });
+        _cbMode.Items.Add(new ComboBoxItem { Content = "По годам", Tag = ChartGroupingMode.ByYears });
+        _cbMode.SelectedIndex = 0;
+
+        for (int y = 2024; y <= 2028; y++)
+            _cbYear.Items.Add(y);
+        _cbYear.SelectedItem = 2026;
+
+        _cbShop.Items.Add("Все магазины");
+        _cbShop.SelectedIndex = 0;
+
+        _cbCashbox.Items.Add("Все кассы");
+        _cbCashbox.SelectedIndex = 0;
     }
 
     private void BuildUi()
     {
         var root = new StackPanel { Margin = new Thickness(16) };
 
-        // 1. Панель фильтров и кнопок
+        // 1. Панель фильтров: Разрез (Годы / Кварталы / Месяцы), Год, Магазин, Касса
         var topPanel = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
-        topPanel.Children.Add(new TextBlock { Text = "Период с:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0), FontWeight = FontWeights.SemiBold });
-        topPanel.Children.Add(_dpFrom);
-        topPanel.Children.Add(new TextBlock { Text = "по:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0), FontWeight = FontWeights.SemiBold });
-        topPanel.Children.Add(_dpTo);
+        topPanel.Children.Add(new TextBlock { Text = "Разрез:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 5, 0), FontWeight = FontWeights.SemiBold });
+        topPanel.Children.Add(_cbMode);
 
-        var btnRefresh = new Button { Content = "Рассчитать показатели", Padding = new Thickness(14, 5, 14, 5), Background = Brushes.RoyalBlue, Foreground = Brushes.White, FontWeight = FontWeights.SemiBold };
+        topPanel.Children.Add(new TextBlock { Text = "Год:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 5, 0), FontWeight = FontWeights.SemiBold });
+        topPanel.Children.Add(_cbYear);
+
+        topPanel.Children.Add(new TextBlock { Text = "Магазин:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 5, 0), FontWeight = FontWeights.SemiBold });
+        topPanel.Children.Add(_cbShop);
+
+        topPanel.Children.Add(new TextBlock { Text = "Касса:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 5, 0), FontWeight = FontWeights.SemiBold });
+        topPanel.Children.Add(_cbCashbox);
+
+        var btnRefresh = new Button { Content = "Обновить", Padding = new Thickness(12, 5, 12, 5), Background = Brushes.RoyalBlue, Foreground = Brushes.White, FontWeight = FontWeights.SemiBold };
         btnRefresh.Click += async (_, _) => await SafeRefreshAsync();
         topPanel.Children.Add(btnRefresh);
 
-        var btnExport = new Button { Content = "Экспорт отчёта (CSV)", Padding = new Thickness(14, 5, 14, 5), Margin = new Thickness(10, 0, 0, 0), Background = Brushes.SeaGreen, Foreground = Brushes.White, FontWeight = FontWeights.SemiBold };
+        var btnExport = new Button { Content = "Экспорт (CSV)", Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(8, 0, 0, 0), Background = Brushes.SeaGreen, Foreground = Brushes.White, FontWeight = FontWeights.SemiBold };
         btnExport.Click += BtnExport_Click;
         topPanel.Children.Add(btnExport);
 
         root.Children.Add(new Border { Background = Brushes.WhiteSmoke, Padding = new Thickness(12), CornerRadius = new CornerRadius(6), Margin = new Thickness(0, 0, 0, 12), Child = topPanel });
 
-        // 2. Карточки показателей
+        // 2. Карточки итогов (включая общий показатель за год)
         var cardsGrid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 4, Margin = new Thickness(0, 0, 0, 12) };
-        cardsGrid.Children.Add(MakeCard(new TextBlock { Text = "Чистый оборот за период", Foreground = Brushes.Gray }, _txtPeriodTurnover));
         cardsGrid.Children.Add(MakeCard(_txtYearLabel, _txtYearTurnover));
-        cardsGrid.Children.Add(MakeCard(new TextBlock { Text = "Наличные платежи", Foreground = Brushes.Gray }, _txtCash));
-        cardsGrid.Children.Add(MakeCard(new TextBlock { Text = "Безналичные платежи", Foreground = Brushes.Gray }, _txtCashless));
+        cardsGrid.Children.Add(MakeCard(_txtPeriodLabel, _txtPeriodTurnover));
+        cardsGrid.Children.Add(MakeCard(new TextBlock { Text = "Наличные (сумма и %)", Foreground = Brushes.Gray }, _txtCash));
+        cardsGrid.Children.Add(MakeCard(new TextBlock { Text = "Безналичные (сумма и %)", Foreground = Brushes.Gray }, _txtCashless));
         root.Children.Add(cardsGrid);
 
-        // 3. Лимиты
+        // 3. Диаграмма соотношения Нал / Безнал (%)
+        var ratioGrid = new Grid { Height = 34 };
+        ratioGrid.ColumnDefinitions.Add(_colCashBar);
+        ratioGrid.ColumnDefinitions.Add(_colCashlessBar);
+
+        var cashBorder = new Border { Background = Brushes.SeaGreen, CornerRadius = new CornerRadius(4, 0, 0, 4), Child = _txtCashBarLabel };
+        Grid.SetColumn(cashBorder, 0);
+        var cashlessBorder = new Border { Background = Brushes.MediumPurple, CornerRadius = new CornerRadius(0, 4, 4, 0), Child = _txtCashlessBarLabel };
+        Grid.SetColumn(cashlessBorder, 1);
+
+        ratioGrid.Children.Add(cashBorder);
+        ratioGrid.Children.Add(cashlessBorder);
+
+        root.Children.Add(new GroupBox
+        {
+            Header = "Соотношение форм оплаты: Наличные / Безналичные (%)",
+            Padding = new Thickness(10),
+            Margin = new Thickness(0, 0, 0, 12),
+            Content = ratioGrid
+        });
+
+        // 4. Столбчатая диаграмма с % на каждом столбце
+        _gbBarChart.Content = _chartPanel;
+        root.Children.Add(_gbBarChart);
+
+        // 5. Лимиты
         _cbLimitSno.Items.Add(new ComboBoxItem { Content = "Все СНО", Tag = "" });
         _cbLimitSno.Items.Add(new ComboBoxItem { Content = "ОСН", Tag = "1" });
         _cbLimitSno.Items.Add(new ComboBoxItem { Content = "УСН доход", Tag = "2" });
@@ -94,7 +158,7 @@ public class AnalyticsWindow : Window
         _cbLimitSno.SelectedIndex = 0;
 
         _cbLimitPeriod.Items.Add(new ComboBoxItem { Content = "Календарный год", Tag = "Year" });
-        _cbLimitPeriod.Items.Add(new ComboBoxItem { Content = "Выбранный период", Tag = "CustomPeriod" });
+        _cbLimitPeriod.Items.Add(new ComboBoxItem { Content = "Выбранный срез", Tag = "CustomPeriod" });
         _cbLimitPeriod.SelectedIndex = 0;
 
         var limitForm = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
@@ -113,26 +177,89 @@ public class AnalyticsWindow : Window
         limitsContainer.Children.Add(_limitsPanel);
         root.Children.Add(new GroupBox { Header = "Контрольные лимиты и приближение к порогам", Padding = new Thickness(10), Margin = new Thickness(0, 0, 0, 12), Content = limitsContainer });
 
-        // 4. Диаграмма динамики выручки
-        root.Children.Add(new GroupBox { Header = "Диаграмма динамики чистой выручки по месяцам", Padding = new Thickness(10), Margin = new Thickness(0, 0, 0, 12), Content = _chartPanel });
-
-        // 5. Таблицы агрегации
+        // 6. Таблицы
         SetupGrids();
         var tablesGrid = new Grid();
         tablesGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         tablesGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
         tablesGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        var gbMonths = new GroupBox { Header = "Агрегация оборота по месяцам", Padding = new Thickness(6), Content = _dgMonths };
-        Grid.SetColumn(gbMonths, 0);
-        var gbSno = new GroupBox { Header = "Агрегация оборота по СНО", Padding = new Thickness(6), Content = _dgSno };
+        var gbPeriods = new GroupBox { Header = "Сводка по периодам (с долей в %)", Padding = new Thickness(6), Content = _dgPeriods };
+        Grid.SetColumn(gbPeriods, 0);
+        var gbSno = new GroupBox { Header = "Сводка по СНО (с долей в %)", Padding = new Thickness(6), Content = _dgSno };
         Grid.SetColumn(gbSno, 2);
 
-        tablesGrid.Children.Add(gbMonths);
+        tablesGrid.Children.Add(gbPeriods);
         tablesGrid.Children.Add(gbSno);
         root.Children.Add(tablesGrid);
 
         Content = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = root };
+    }
+
+    private async Task SafeRefreshAsync()
+    {
+        try
+        {
+            int year = _cbYear.SelectedItem is int y ? y : 2026;
+            var mode = (_cbMode.SelectedItem as ComboBoxItem)?.Tag is ChartGroupingMode m ? m : ChartGroupingMode.ByMonths;
+            string? selectedShop = _cbShop.SelectedItem as string;
+            string? selectedCashbox = _cbCashbox.SelectedItem as string;
+
+            _cbYear.IsEnabled = mode != ChartGroupingMode.ByYears;
+
+            _currentData = await _service.LoadDashboardAsync(year, mode, selectedShop, selectedCashbox);
+
+            // Обновляем списки магазинов и касс, сохраняя текущий выбор
+            _suppressFilterEvents = true;
+            try
+            {
+                _cbShop.Items.Clear();
+                _cbShop.Items.Add("Все магазины");
+                foreach (var s in _currentData.AvailableShops) _cbShop.Items.Add(s);
+                _cbShop.SelectedItem = !string.IsNullOrEmpty(selectedShop) && _cbShop.Items.Contains(selectedShop) ? selectedShop : "Все магазины";
+
+                _cbCashbox.Items.Clear();
+                _cbCashbox.Items.Add("Все кассы");
+                foreach (var c in _currentData.AvailableCashboxes) _cbCashbox.Items.Add(c);
+                _cbCashbox.SelectedItem = !string.IsNullOrEmpty(selectedCashbox) && _cbCashbox.Items.Contains(selectedCashbox) ? selectedCashbox : "Все кассы";
+            }
+            finally
+            {
+                _suppressFilterEvents = false;
+            }
+
+            _txtYearLabel.Text = $"Общий показатель за {year} год";
+            _txtYearTurnover.Text = $"{_currentData.YearNetTurnoverRub:N2} руб.";
+            _txtPeriodLabel.Text = mode == ChartGroupingMode.ByYears ? "Общий итог за все годы" : $"Выручка за {year} год";
+            _txtPeriodTurnover.Text = $"{_currentData.PeriodNetTurnoverRub:N2} руб.";
+            _txtCash.Text = $"{_currentData.CashRub:N2} руб. ({_currentData.CashPercent}%)";
+            _txtCashless.Text = $"{_currentData.CashlessRub:N2} руб. ({_currentData.CashlessPercent}%)";
+
+            double cashW = _currentData.CashPercent > 0 ? _currentData.CashPercent : 0.1;
+            double cashlessW = _currentData.CashlessPercent > 0 ? _currentData.CashlessPercent : 0.1;
+            if (_currentData.CashPercent == 0 && _currentData.CashlessPercent == 0) { cashW = 1; cashlessW = 1; }
+            _colCashBar.Width = new GridLength(cashW, GridUnitType.Star);
+            _colCashlessBar.Width = new GridLength(cashlessW, GridUnitType.Star);
+            _txtCashBarLabel.Text = $"Наличные: {_currentData.CashPercent}% ({_currentData.CashRub:N2} руб.)";
+            _txtCashlessBarLabel.Text = $"Безналичные: {_currentData.CashlessPercent}% ({_currentData.CashlessRub:N2} руб.)";
+
+            _gbBarChart.Header = mode switch
+            {
+                ChartGroupingMode.ByYears => "Диаграмма выручки по годам (в % от общего оборота)",
+                ChartGroupingMode.ByQuarters => $"Диаграмма выручки по кварталам {year} г. (в % от года)",
+                _ => $"Диаграмма выручки по месяцам {year} г. (в % от года)"
+            };
+
+            RenderLimits();
+            RenderChart();
+
+            _dgPeriods.ItemsSource = _currentData.ChartRows;
+            _dgSno.ItemsSource = _currentData.BySno;
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Ошибка расчёта аналитики: {ex.Message}", "Аналитика", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private static Border MakeCard(TextBlock title, TextBlock value)
@@ -146,44 +273,17 @@ public class AnalyticsWindow : Window
 
     private void SetupGrids()
     {
-        _dgMonths.Columns.Add(new DataGridTextColumn { Header = "Месяц", Binding = new Binding("MonthLabel"), Width = 80 });
-        _dgMonths.Columns.Add(new DataGridTextColumn { Header = "Приход", Binding = new Binding("IncomeRub") { StringFormat = "N2" }, Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
-        _dgMonths.Columns.Add(new DataGridTextColumn { Header = "Возвраты", Binding = new Binding("ReturnRub") { StringFormat = "N2" }, Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
-        _dgMonths.Columns.Add(new DataGridTextColumn { Header = "Чистая выручка", Binding = new Binding("NetRevenueRub") { StringFormat = "N2" }, Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
-        _dgMonths.Columns.Add(new DataGridTextColumn { Header = "Чеков", Binding = new Binding("ReceiptsCount"), Width = 65 });
+        _dgPeriods.Columns.Add(new DataGridTextColumn { Header = "Период", Binding = new Binding("PeriodLabel"), Width = 95 });
+        _dgPeriods.Columns.Add(new DataGridTextColumn { Header = "Доля, %", Binding = new Binding("SharePercent") { StringFormat = "{0:F1}%" }, Width = 70 });
+        _dgPeriods.Columns.Add(new DataGridTextColumn { Header = "Приход", Binding = new Binding("IncomeRub") { StringFormat = "N2" }, Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
+        _dgPeriods.Columns.Add(new DataGridTextColumn { Header = "Возвраты", Binding = new Binding("ReturnRub") { StringFormat = "N2" }, Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
+        _dgPeriods.Columns.Add(new DataGridTextColumn { Header = "Выручка", Binding = new Binding("NetRevenueRub") { StringFormat = "N2" }, Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
 
-        _dgSno.Columns.Add(new DataGridTextColumn { Header = "СНО", Binding = new Binding("TaxSystemName"), Width = 110 });
+        _dgSno.Columns.Add(new DataGridTextColumn { Header = "СНО", Binding = new Binding("TaxSystemName"), Width = 100 });
+        _dgSno.Columns.Add(new DataGridTextColumn { Header = "Доля, %", Binding = new Binding("SharePercent") { StringFormat = "{0:F1}%" }, Width = 70 });
         _dgSno.Columns.Add(new DataGridTextColumn { Header = "Приход", Binding = new Binding("IncomeRub") { StringFormat = "N2" }, Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
-        _dgSno.Columns.Add(new DataGridTextColumn { Header = "Возвраты", Binding = new Binding("ReturnRub") { StringFormat = "N2" }, Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
-        _dgSno.Columns.Add(new DataGridTextColumn { Header = "Чистая выручка", Binding = new Binding("NetRevenueRub") { StringFormat = "N2" }, Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
-        _dgSno.Columns.Add(new DataGridTextColumn { Header = "Чеков", Binding = new Binding("ReceiptsCount"), Width = 65 });
-    }
-
-    private async Task SafeRefreshAsync()
-    {
-        try
-        {
-            var from = _dpFrom.SelectedDate ?? new DateTime(DateTime.Today.Year, 1, 1);
-            var to = _dpTo.SelectedDate ?? DateTime.Today;
-
-            _currentData = await _service.LoadDashboardAsync(from, to);
-
-            _txtPeriodTurnover.Text = $"{_currentData.PeriodNetTurnoverRub:N2} руб.";
-            _txtYearLabel.Text = $"Оборот за {_currentData.SelectedYear} год";
-            _txtYearTurnover.Text = $"{_currentData.YearNetTurnoverRub:N2} руб.";
-            _txtCash.Text = $"{_currentData.CashRub:N2} руб. ({_currentData.CashPercent}%)";
-            _txtCashless.Text = $"{_currentData.CashlessRub:N2} руб. ({_currentData.CashlessPercent}%)";
-
-            RenderLimits();
-            RenderChart();
-
-            _dgMonths.ItemsSource = _currentData.ByMonths;
-            _dgSno.ItemsSource = _currentData.BySno;
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show($"Ошибка расчёта аналитики: {ex.Message}", "Аналитика", MessageBoxButton.OK, MessageBoxImage.Warning);
-        }
+        _dgSno.Columns.Add(new DataGridTextColumn { Header = "Выручка", Binding = new Binding("NetRevenueRub") { StringFormat = "N2" }, Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
+        _dgSno.Columns.Add(new DataGridTextColumn { Header = "Чеков", Binding = new Binding("ReceiptsCount"), Width = 60 });
     }
 
     private void RenderLimits()
@@ -226,12 +326,13 @@ public class AnalyticsWindow : Window
         _chartPanel.Children.Clear();
         if (_currentData == null) return;
 
-        foreach (var m in _currentData.ByMonths)
+        foreach (var item in _currentData.ChartRows)
         {
-            var bar = new StackPanel { Width = 82, Margin = new Thickness(6, 0, 6, 0), VerticalAlignment = VerticalAlignment.Bottom };
-            bar.Children.Add(new TextBlock { Text = $"{m.NetRevenueRub:N0}", FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center });
-            bar.Children.Add(new Border { Background = Brushes.DodgerBlue, Height = m.BarHeight, Width = 38, CornerRadius = new CornerRadius(3, 3, 0, 0), Margin = new Thickness(0, 4, 0, 4) });
-            bar.Children.Add(new TextBlock { Text = m.MonthLabel, FontSize = 11, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center });
+            var bar = new StackPanel { Width = 100, Margin = new Thickness(6, 0, 6, 0), VerticalAlignment = VerticalAlignment.Bottom };
+            bar.Children.Add(new TextBlock { Text = $"{item.SharePercent:F1}%", FontSize = 12, FontWeight = FontWeights.Bold, Foreground = Brushes.DarkBlue, HorizontalAlignment = HorizontalAlignment.Center });
+            bar.Children.Add(new TextBlock { Text = $"{item.NetRevenueRub:N0}", FontSize = 10, Foreground = Brushes.DimGray, HorizontalAlignment = HorizontalAlignment.Center });
+            bar.Children.Add(new Border { Background = Brushes.DodgerBlue, Height = item.BarHeight, Width = 44, CornerRadius = new CornerRadius(3, 3, 0, 0), Margin = new Thickness(0, 4, 0, 4) });
+            bar.Children.Add(new TextBlock { Text = item.PeriodLabel, FontSize = 11, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center });
             _chartPanel.Children.Add(bar);
         }
     }
@@ -267,14 +368,15 @@ public class AnalyticsWindow : Window
             if (_currentData == null)
                 await SafeRefreshAsync();
 
-            var from = _dpFrom.SelectedDate ?? new DateTime(DateTime.Today.Year, 1, 1);
-            var to = _dpTo.SelectedDate ?? DateTime.Today;
+            int year = _cbYear.SelectedItem is int y ? y : 2026;
+            var from = new DateTime(year, 1, 1);
+            var to = new DateTime(year, 12, 31);
 
             var dialog = new SaveFileDialog
             {
                 Title = "Сохранить отчёт аналитики",
                 Filter = "CSV файл (Excel)|*.csv",
-                FileName = $"Charlie_Report_{from:yyyyMMdd}_{to:yyyyMMdd}.csv"
+                FileName = $"Charlie_Analytics_{year}.csv"
             };
             if (dialog.ShowDialog() != true)
                 return;

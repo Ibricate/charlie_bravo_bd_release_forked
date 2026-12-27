@@ -55,6 +55,7 @@ internal static class RecognizedRecordValidator
         long? documentNumber = null;
         if (fdText is not null)
         {
+            fdText = NormalizeExcelInteger(fdText);
             if (long.TryParse(fdText, NumberStyles.None, CultureInfo.InvariantCulture, out var fd) &&
                 fd is >= 1 and <= 999_999_999)
             {
@@ -70,6 +71,8 @@ internal static class RecognizedRecordValidator
         var fiscalSign = Required(draft.FiscalSign, "ФПД", "фискальный признак (ФПД)", issues);
         if (fiscalSign is not null)
         {
+            fiscalSign = NormalizeExcelInteger(fiscalSign);
+
             // В выгрузках ОФД ФП может быть числом без ведущих нулей — дополняем до 10 цифр.
             if (fiscalSign.Length is > 0 and < 10 && fiscalSign.All(ch => ch is >= '0' and <= '9'))
             {
@@ -83,9 +86,13 @@ internal static class RecognizedRecordValidator
         }
 
         var fiscalDriveNumber = Required(draft.FiscalDriveNumber, "ФН", "номер фискального накопителя (ФН)", issues);
-        if (fiscalDriveNumber is not null && !IsDigits(fiscalDriveNumber, 10, 16))
+        if (fiscalDriveNumber is not null)
         {
-            AddError(issues, "FIELD_TYPE", "ФН", fiscalDriveNumber, "ФН должен состоять из 10–16 цифр.");
+            fiscalDriveNumber = NormalizeExcelInteger(fiscalDriveNumber);
+            if (!IsDigits(fiscalDriveNumber, 10, 16))
+            {
+                AddError(issues, "FIELD_TYPE", "ФН", fiscalDriveNumber, "ФН должен состоять из 10–16 цифр.");
+            }
         }
 
         string? kkt = null;
@@ -98,9 +105,13 @@ internal static class RecognizedRecordValidator
             kkt = draft.KktRegNumber.Trim();
         }
 
-        if (kkt is not null && !IsDigits(kkt, 14, 16))
+        if (kkt is not null)
         {
-            AddError(issues, "FIELD_TYPE", "ККТ", kkt, "Регистрационный номер ККТ должен состоять из 14–16 цифр.");
+            kkt = NormalizeExcelInteger(kkt);
+            if (!IsDigits(kkt, 14, 16))
+            {
+                AddError(issues, "FIELD_TYPE", "ККТ", kkt, "Регистрационный номер ККТ должен состоять из 14–16 цифр.");
+            }
         }
 
         string? inn = null;
@@ -113,9 +124,13 @@ internal static class RecognizedRecordValidator
             inn = draft.Inn.Trim();
         }
 
-        if (inn is not null && !IsInn(inn))
+        if (inn is not null)
         {
-            AddError(issues, "FIELD_TYPE", "ИНН", inn, "ИНН должен состоять из 10 или 12 цифр.");
+            inn = NormalizeExcelInteger(inn);
+            if (!IsInn(inn))
+            {
+                AddError(issues, "FIELD_TYPE", "ИНН", inn, "ИНН должен состоять из 10 или 12 цифр.");
+            }
         }
 
         string? buyerName = null;
@@ -138,7 +153,11 @@ internal static class RecognizedRecordValidator
         DateTime? receiptDate = null;
         if (dateText is not null)
         {
-            if (RecognitionValueParser.TryParseDate(dateText, out var parsedDate))
+            if (TryParseExcelOaDate(dateText, out var oaDate))
+            {
+                receiptDate = oaDate;
+            }
+            else if (RecognitionValueParser.TryParseDate(dateText, out var parsedDate))
             {
                 receiptDate = parsedDate;
             }
@@ -265,6 +284,49 @@ internal static class RecognizedRecordValidator
             Record = record,
             DuplicateKey = $"{record.FiscalDriveNumber}|{record.DocumentNumber}|{record.FiscalSign}"
         };
+    }
+
+    /// <summary>
+    /// Превращает числа из Excel вида "2221.0" или научной нотации "7.25210034E8" в целую строку цифр.
+    /// </summary>
+    private static string NormalizeExcelInteger(string value)
+    {
+        var trimmed = value.Trim();
+        if (trimmed.All(c => c is >= '0' and <= '9'))
+        {
+            return trimmed;
+        }
+
+        if (decimal.TryParse(trimmed.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var dec) &&
+            dec >= 0 && dec == Math.Truncate(dec))
+        {
+            return dec.ToString("F0", CultureInfo.InvariantCulture);
+        }
+
+        return trimmed;
+    }
+
+    /// <summary>
+    /// Разбирает числовую дату Excel (OADate, например 46035.65486111114 -> 13.01.2026 15:43).
+    /// </summary>
+    private static bool TryParseExcelOaDate(string text, out DateTime date)
+    {
+        date = default;
+        if (double.TryParse(text.Trim().Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var oa) &&
+            oa > 20000 && oa < 100000)
+        {
+            try
+            {
+                date = DateTime.FromOADate(oa);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        return false;
     }
 
     private static decimal? ParseOptionalMoney(

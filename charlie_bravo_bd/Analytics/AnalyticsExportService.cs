@@ -41,13 +41,12 @@ public class AnalyticsExportService
         }
         sb.AppendLine();
 
-        sb.AppendLine("Месяц;Приход, руб.;Возвраты, руб.;Чистая выручка, руб.;Количество чеков");
-        foreach (var m in data.ByMonths)
+        sb.AppendLine("Период;Доля, %;Приход, руб.;Возвраты, руб.;Чистая выручка, руб.;Количество чеков");
+        foreach (var m in data.ChartRows)
         {
             sb.AppendLine(
-                $"{Escape(m.MonthLabel)};{m.IncomeRub:F2};{m.ReturnRub:F2};{m.NetRevenueRub:F2};{m.ReceiptsCount}");
+                $"{Escape(m.PeriodLabel)};{m.SharePercent:F1};{m.IncomeRub:F2};{m.ReturnRub:F2};{m.NetRevenueRub:F2};{m.ReceiptsCount}");
         }
-        sb.AppendLine();
 
         sb.AppendLine("СНО;Приход, руб.;Возвраты, руб.;Чистая выручка, руб.;Количество чеков");
         foreach (var s in data.BySno)

@@ -106,7 +106,6 @@ public class IpFilterService
             var profiles = JsonSerializer.Deserialize<List<IpProfileConfig>>(File.ReadAllText(_profilesPath))
                            ?? new List<IpProfileConfig>();
 
-            // Убираем фиктивный профиль, который создавался при первом запуске старых версий.
             var cleaned = profiles.Where(p => !(NormalizeInn(p.Inn) == "390600000000"
                                                 && p.IpName == "ИП по умолчанию")).ToList();
             if (cleaned.Count != profiles.Count)
@@ -122,7 +121,6 @@ public class IpFilterService
         }
     }
 
-    /// <summary>Загружает профиль ИП по ИНН (основной ключ профиля).</summary>
     public IpProfileConfig? FindProfileByInn(string? inn)
     {
         var key = NormalizeInn(inn);
@@ -178,8 +176,6 @@ public class IpFilterService
             .GroupBy(p => NormalizeInn(p.Inn))
             .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
 
-        // Дубли определяются по каноническому фискальному ключу (ФН + ФД + ФП),
-        // при его отсутствии — по каноническому ключу чека импорта (CheckUid).
         var duplicateKeys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var group in receipts.GroupBy(CanonicalFiscalKey))
         {
@@ -248,6 +244,40 @@ public class IpFilterService
                 issues.Add($"СНО чека «{r.TaxationSystem ?? "не указана"}» не отмечена в разрешённых фильтрах");
             }
 
+            // 3. Проверка сходимости суммы оплат с итоговой суммой чека
+            decimal paidTotal = r.CashSum + r.ElectronicSum;
+            if (paidTotal > 0m && Math.Abs(paidTotal - r.TotalSum) > 0.01m)
+            {
+                issues.Add($"Сумма оплат ({paidTotal:N2} ₽) не совпадает с итогом чека ({r.TotalSum:N2} ₽)");
+            }
+
+            // 4. Проверка статуса чека в ФНС (из исходных реквизитов, если есть колонка «Статус чека в ФНС»)
+            var fnsStatus = r.Requisites.FirstOrDefault(req =>
+                req.FieldName.Contains("Статус чека", StringComparison.OrdinalIgnoreCase))?.FieldValue?.Trim();
+            if (!string.IsNullOrEmpty(fnsStatus) &&
+                !fnsStatus.Equals("Принят", StringComparison.OrdinalIgnoreCase) &&
+                !fnsStatus.Equals("ОК", StringComparison.OrdinalIgnoreCase))
+            {
+                issues.Add($"Чек не принят ФНС (статус: {fnsStatus})");
+            }
+
+            // 3б. Обязательная проверка фискальных реквизитов (ФПД, ФН, РНМ) по 54-ФЗ
+            if (string.IsNullOrWhiteSpace(r.FiscalSign) || r.FiscalSign.Length != 10 || !r.FiscalSign.All(char.IsDigit))
+            {
+                issues.Add("Не указан или некорректен ФПД (должен быть 10 цифр)");
+            }
+
+            if (string.IsNullOrWhiteSpace(r.FiscalDriveNumber) || r.FiscalDriveNumber.Length is < 10 or > 16 || !r.FiscalDriveNumber.All(char.IsDigit))
+            {
+                issues.Add("Не указан или некорректен номер ФН (должен быть 10–16 цифр)");
+            }
+
+            if (string.IsNullOrWhiteSpace(r.RegistrationNumber) || r.RegistrationNumber.Length is < 14 or > 16 || !r.RegistrationNumber.All(char.IsDigit))
+            {
+                issues.Add("Не указан или некорректен РНМ ККТ (должен быть 14–16 цифр)");
+            }
+
+
             evaluated.Add(new FilteredReceiptRow
             {
                 ReceiptId = r.Id,
@@ -271,8 +301,6 @@ public class IpFilterService
         }
 
         var result = new FilterEvaluationResult();
-
-        // Группировка по ИП (для отдельной вкладки по ИП)
         result.IpGroups = evaluated
             .GroupBy(x => new { x.IpName, x.IpInn })
             .Select(g => new IpGroupSummary
@@ -287,7 +315,6 @@ public class IpFilterService
             .OrderBy(g => g.IpName)
             .ToList();
 
-        // Группировка по кассам (для отдельной вкладки по кассам)
         result.CashboxGroups = evaluated
             .GroupBy(x => new { x.CashRegisterName, x.IpName })
             .Select(g => new CashboxGroupSummary
@@ -305,7 +332,6 @@ public class IpFilterService
         return result;
     }
 
-    /// <summary>Единственная нормализация СНО для проверок и аналитики.</summary>
     public static string NormalizeSno(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return "Не указана";
@@ -347,6 +373,7 @@ public class IpFilterService
     {
         var fn = new string((r.FiscalDriveNumber ?? string.Empty).Where(char.IsDigit).ToArray()).TrimStart('0');
         var fp = new string((r.FiscalSign ?? string.Empty).Where(char.IsDigit).ToArray()).TrimStart('0');
+
         if (fn.Length > 0 && r.FiscalDocumentNumber > 0 && fp.Length > 0)
         {
             return $"FN:{fn}|FD:{r.FiscalDocumentNumber}|FP:{fp}";
@@ -369,6 +396,7 @@ public class IpFilterService
     {
         var allowed = new HashSet<string>(allowedRates, StringComparer.Ordinal);
         var found = new List<string>();
+
         foreach (var req in requisites)
         {
             if (!IsVatAmountField(req.FieldName)
@@ -388,10 +416,10 @@ public class IpFilterService
         return found;
     }
 
-    /// <summary>Извлекает ставку из названия колонки: «НДС 20%» → «20», «НДС 20/120» → «20/120».</summary>
     private static string ExtractVatRateToken(string fieldName)
     {
         var normalized = fieldName.Trim().ToUpperInvariant().Replace('ё', 'е');
+
         var slashIndex = normalized.IndexOf('/');
         if (slashIndex > 0)
         {

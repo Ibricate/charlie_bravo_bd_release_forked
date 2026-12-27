@@ -191,6 +191,13 @@ internal static class XlsxFileReader
                 return value == "1" ? "TRUE" : "FALSE";
             }
 
+            // Если Excel отдал целое число как "2045.0" или в научной нотации "2.505250612E9" — убираем дробную часть
+            if (decimal.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var dec)
+                && dec >= 0 && dec == Math.Truncate(dec))
+            {
+                return dec.ToString("F0", CultureInfo.InvariantCulture);
+            }
+
             return value;
         }
 

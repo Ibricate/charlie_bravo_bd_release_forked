@@ -35,7 +35,21 @@ public static class OfdExportDetector
 
     public static bool HasOfdSignature(IEnumerable<string> headerNames)
     {
-        var keys = headerNames
+        var list = headerNames.ToList();
+        if (list.Count == 0)
+        {
+            return false;
+        }
+
+        // Если первая ячейка уже является датой (например, "05.01.2026 11:38") —
+        // это выгрузка ОФД без строки заголовков.
+        var firstCell = list[0].Trim().TrimStart('\uFEFF').Trim();
+        if (ValueParsers.TryParseDate(firstCell, out _))
+        {
+            return true;
+        }
+
+        var keys = list
             .Select(NameNormalizer.NormalizeName)
             .Where(k => k.Length > 0)
             .ToHashSet(StringComparer.Ordinal);
@@ -50,6 +64,7 @@ public static class OfdExportDetector
                && keys.Contains("итого")
                && (keys.Contains("типналогообложения") || keys.Contains("рнм"));
     }
+
 
     private static IReadOnlyList<string>? ReadCsvHeader(string path)
     {
