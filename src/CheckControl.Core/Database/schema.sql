@@ -53,6 +53,7 @@ CREATE TABLE Receipts (
     ElectronicSum         TEXT    NOT NULL,      -- Электронными (безнал)
     VatSum                TEXT    NOT NULL,      -- Сумма НДС
     TaxationSystem        TEXT    NULL,          -- Тип налогообложения (СНО)
+    ReceiptUrl            TEXT    NULL,          -- Ссылка на чек из источника (иначе URL ФНС вычисляется)
     ValidationStatus      TEXT    NOT NULL,      -- Valid | Warning | Error
     ValidationMessage     TEXT    NULL,
     SourceRowNumber       INTEGER NOT NULL,

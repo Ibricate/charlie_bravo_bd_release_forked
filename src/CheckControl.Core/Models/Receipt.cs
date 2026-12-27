@@ -81,6 +81,9 @@ public class Receipt
     /// <summary>Система налогообложения (СНО / тип налогообложения).</summary>
     public string? TaxationSystem { get; set; }
 
+    /// <summary>Ссылка на чек из источника (если была в файле).</summary>
+    public string? ReceiptUrl { get; set; }
+
     /// <summary>Результат проверки чека при импорте.</summary>
     public ValidationStatus ValidationStatus { get; set; }
 
@@ -119,4 +122,26 @@ public class Receipt
 
     [NotMapped]
     public bool HasValidationIssues => ValidationStatus != ValidationStatus.Valid;
+
+    /// <summary>
+    /// Кликабельная ссылка на чек: сохранённая ссылка из источника
+    /// (в том числе lk.platformaofd.ru из колонки «Посмотреть чек»)
+    /// или URL официальной проверки чека ФНС по фискальным реквизитам.
+    /// </summary>
+    [NotMapped]
+    public string ReceiptLink => CheckControl.Core.Models.ReceiptLink.Resolve(
+        ReceiptUrl,
+        FiscalDriveNumber,
+        FiscalDocumentNumber,
+        FiscalSign,
+        TotalSum,
+        SettlementDate,
+        OperationType);
+
+    /// <summary>Отображаемый текст ссылки в таблице.</summary>
+    [NotMapped]
+    public string ReceiptLinkText => string.IsNullOrEmpty(ReceiptLink) ? "—" : "Открыть чек";
+
+    [NotMapped]
+    public bool HasReceiptLink => !string.IsNullOrEmpty(ReceiptLink);
 }

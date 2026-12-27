@@ -60,6 +60,7 @@ public static class CommonDatabase
         using (var bravo = new CheckControlDbContext(CreateOptions<CheckControlDbContext>()))
         {
             EnsureContextSchema(bravo);
+            MigrateBravoSchema(bravo);
             CheckControl.Core.Data.DbInitializer.EnsureSchema(bravo);
         }
 
@@ -93,6 +94,42 @@ public static class CommonDatabase
     {
         var script = context.Database.GenerateCreateScript();
         context.Database.ExecuteSqlRaw(MakeIdempotent(script));
+    }
+
+    /// <summary>
+    /// Добавляет новые колонки в уже существующую БД (EnsureCreated не меняет старые таблицы).
+    /// Выполняется идемпотентно, без пересоздания таблиц и потери данных.
+    /// </summary>
+    private static void MigrateBravoSchema(CheckControlDbContext context)
+    {
+        var connection = context.Database.GetDbConnection();
+        if (connection.State != System.Data.ConnectionState.Open)
+        {
+            connection.Open();
+        }
+
+        bool hasReceiptUrl;
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = "PRAGMA table_info('Receipts')";
+            using var reader = command.ExecuteReader();
+            hasReceiptUrl = false;
+            while (reader.Read())
+            {
+                if (string.Equals(reader.GetString(1), "ReceiptUrl", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasReceiptUrl = true;
+                    break;
+                }
+            }
+        }
+
+        if (!hasReceiptUrl)
+        {
+            using var alter = connection.CreateCommand();
+            alter.CommandText = "ALTER TABLE \"Receipts\" ADD COLUMN \"ReceiptUrl\" TEXT NULL;";
+            alter.ExecuteNonQuery();
+        }
     }
 
     private static string MakeIdempotent(string script)
