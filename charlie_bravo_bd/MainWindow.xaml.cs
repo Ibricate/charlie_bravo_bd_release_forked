@@ -1,4 +1,5 @@
-﻿using System.IO;
+﻿using System.Diagnostics;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using charlie_bravo_bd.DataBase;
@@ -268,13 +269,19 @@ public partial class MainWindow : Window
         }
     }
 
+    private void SetIpStatus(string message)
+    {
+        TxtIpStatus.Text = message;
+        TxtStatus.Text = message;
+    }
+
     private void BtnLoadIpProfile_Click(object sender, RoutedEventArgs e)
     {
         var inn = IpFilterService.NormalizeInn(TbProfileInn.Text);
         var profile = _ipFilterService.FindProfileByInn(inn);
         if (profile is null)
         {
-            TxtStatus.Text = $"Профиль ИП для ИНН «{TbProfileInn.Text.Trim()}» не найден. Заполните параметры и нажмите «Сохранить профиль ИП».";
+            SetIpStatus($"Профиль ИП для ИНН «{TbProfileInn.Text.Trim()}» не найден. Заполните параметры и нажмите «Сохранить профиль ИП».");
             return;
         }
 
@@ -284,7 +291,27 @@ public partial class MainWindow : Window
         SetCheckedSnos(profile.AllowedSnos);
         SetCheckedVatRates(profile.AllowedVatRates);
         ApplyIpFilters();
-        TxtStatus.Text = $"Загружен профиль ИП «{profile.IpName}» (ИНН {profile.Inn}) и применён к проверке.";
+        SetIpStatus($"Загружен профиль ИП «{profile.IpName}» (ИНН {profile.Inn}) и применён к проверке.");
+    }
+
+    private void ReceiptLink_RequestNavigate(object sender, System.Windows.Navigation.RequestNavigateEventArgs e)
+    {
+        var uri = e.Uri;
+        e.Handled = true;
+        if (uri is null || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("Не удалось открыть ссылку на чек: " + ex.Message, "Ссылка на чек",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private void BtnSaveIpProfile_Click(object sender, RoutedEventArgs e)
@@ -297,7 +324,7 @@ public partial class MainWindow : Window
         }
         _ipFilterService.UpsertProfile(profile);
         ApplyIpFilters();
-        TxtStatus.Text = $"Профиль ИП (ИНН {profile.Inn}) сохранён и применён к проверке.";
+        SetIpStatus($"Профиль ИП (ИНН {profile.Inn}) сохранён и применён к проверке.");
     }
 
     private void BtnApplyIpFilters_Click(object sender, RoutedEventArgs e) => ApplyIpFilters();
@@ -356,7 +383,16 @@ public partial class MainWindow : Window
             GridCashboxReceipts.ItemsSource = _lastFilterResult.AllRows;
         }
 
-        TxtStatus.Text = $"Проверка по фильтрам завершена: всего чеков {_lastFilterResult.AllRows.Count}, с нарушениями {_lastFilterResult.ErrorRows.Count}.";
+        var duplicates = _lastFilterResult.AllRows.Count(r => r.IsDuplicate);
+        TxtIpTotalCount.Text = _lastFilterResult.AllRows.Count.ToString();
+        TxtIpErrorsCount.Text = _lastFilterResult.ErrorRows.Count.ToString();
+        TxtIpDuplicatesCount.Text = duplicates.ToString();
+        TxtIpGroupsCount.Text = _lastFilterResult.IpGroups.Count.ToString();
+        TxtIpCashboxesCount.Text = _lastFilterResult.CashboxGroups.Count.ToString();
+
+        SetIpStatus($"Проверка по фильтрам завершена: всего чеков {_lastFilterResult.AllRows.Count}, " +
+                    $"с нарушениями {_lastFilterResult.ErrorRows.Count}, " +
+                    $"дублей {duplicates}.");
     }
 
     private void GridIpGroups_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -523,7 +559,7 @@ public partial class MainWindow : Window
     private void MainTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         // Событие всплывает и от вложенных TabControl — реагируем только на внешние вкладки.
-        if (!ReferenceEquals(e.OriginalSource, MainTabs))
+        if (!ReferenceEquals(e.OriginalSource, MainTabs) || _factory is null)
         {
             return;
         }
@@ -541,6 +577,9 @@ public partial class MainWindow : Window
                 break;
             case 3:
                 _dataVault?.RefreshAll();
+                break;
+            case 4:
+                ApplyIpFilters();
                 break;
         }
     }
@@ -598,7 +637,8 @@ public partial class MainWindow : Window
         _fileCheck?.RefreshAll();
         _fiscalImport?.RefreshAll();
         _dataVault?.RefreshAll();
-        TxtStatus.Text = $"Данные обновлены: {DateTime.Now:HH:mm:ss}";
+        ApplyIpFilters();
+        SetIpStatus($"Данные обновлены: {DateTime.Now:HH:mm:ss}");
     }
 
     private void BtnDelete_Click(object sender, RoutedEventArgs e)

@@ -12,6 +12,15 @@
 
     <Window.Resources>
         <ResourceDictionary>
+            <DataTemplate x:Key="ReceiptLinkCell">
+                <TextBlock VerticalAlignment="Center">
+                    <Hyperlink NavigateUri="{Binding ReceiptLink, Mode=OneWay}"
+                               IsEnabled="{Binding HasReceiptLink, Mode=OneWay}"
+                               RequestNavigate="ReceiptLink_RequestNavigate">
+                        <Run Text="{Binding ReceiptLinkText, Mode=OneWay}"/>
+                    </Hyperlink>
+                </TextBlock>
+            </DataTemplate>
             <Style x:Key="EmptyIcon" TargetType="TextBlock">
                 <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
                 <Setter Property="FontSize" Value="34"/>
@@ -42,6 +51,14 @@
             <Style x:Key="CellRight" TargetType="TextBlock">
                 <Setter Property="HorizontalAlignment" Value="Right"/>
                 <Setter Property="VerticalAlignment" Value="Center"/>
+            </Style>
+            <Style x:Key="FilterCheckBox" TargetType="CheckBox">
+                <Setter Property="FontSize" Value="13"/>
+                <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
+                <Setter Property="VerticalAlignment" Value="Center"/>
+                <Setter Property="Margin" Value="0,0,14,0"/>
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             </Style>
         </ResourceDictionary>
     </Window.Resources>
@@ -263,6 +280,7 @@
                                         <DataGridTextColumn Header="Операция" Binding="{Binding OperationText}" Width="104"/>
                                         <DataGridTextColumn Header="Результат" Binding="{Binding ValidationText}" Width="110"/>
                                         <DataGridTextColumn Header="Замечания" Binding="{Binding ValidationMessage}" Width="*" MinWidth="160"/>
+                                        <DataGridTemplateColumn Header="Ссылка на чек" CellTemplate="{StaticResource ReceiptLinkCell}" Width="115"/>
                                         <DataGridTextColumn Header="Пакет" Binding="{Binding PackageName}" Width="210"/>
                                     </DataGrid.Columns>
                                 </DataGrid>
@@ -345,124 +363,234 @@
             <ContentControl x:Name="DataVaultHost"/>
         </TabItem>
 
-        <TabItem Header="Проверка ИП и касс">
-            <Grid Margin="16">
+        <TabItem Header="Проверка ИП и касс" Tag="&#xE77B;">
+            <Grid Background="{StaticResource AppBackgroundBrush}" Margin="20,16,20,10">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <!-- Блок 1: Профиль ИП на базе ИНН -->
-                <Border Grid.Row="0" Background="#F8FAFC" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,0,0,10">
-                    <WrapPanel VerticalAlignment="Center">
-                        <TextBlock Text="Профиль ИП — ИНН:" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                        <TextBox x:Name="TbProfileInn" Width="135" Margin="0,0,10,0" Text="390600000000"/>
+                <!-- ===== Шапка ===== -->
+                <Grid Grid.Row="0" Margin="0,0,0,14">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
 
-                        <TextBlock Text="Наименование ИП:" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                        <TextBox x:Name="TbProfileName" Width="220" Margin="0,0,14,0" Text="ИП Сизова Мария Александровна"/>
+                    <Border Width="46" Height="46" CornerRadius="12" Background="{StaticResource PrimaryBrush}">
+                        <TextBlock Text="&#xE77B;" FontFamily="Segoe MDL2 Assets" FontSize="20" Foreground="White"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
 
-                        <CheckBox x:Name="ChkIsVatPayer" Content="ИП является плательщиком НДС" VerticalAlignment="Center" Margin="0,0,16,0" FontWeight="SemiBold"/>
+                    <StackPanel Grid.Column="1" Margin="14,0,12,0" VerticalAlignment="Center">
+                        <TextBlock Text="Проверка ИП и касс" FontSize="22" FontWeight="Bold" Foreground="{StaticResource TextPrimaryBrush}"/>
+                        <TextBlock Text="Профиль ИП по ИНН → фильтры СНО и ставок НДС → дубли → ссылки на чеки ФНС"
+                                   FontSize="12.5" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,2,0,0"
+                                   TextTrimming="CharacterEllipsis"
+                                   ToolTip="Проверка задаётся профилем ИП по ИНН и галочками фильтров; при импорте сохраняются все чеки, кроме дублей."/>
+                    </StackPanel>
 
-                        <Button Content="Сохранить профиль ИП" Click="BtnSaveIpProfile_Click" Padding="12,4" Background="#2563EB" Foreground="White"/>
-                    </WrapPanel>
-                </Border>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="BtnIpRefresh" Style="{StaticResource SecondaryButton}" Content="Обновить"
+                                Click="BtnRefresh_Click" ToolTip="Перечитать данные из БД и применить фильтры"/>
+                        <Button Style="{StaticResource PrimaryButton}" Content="Применить фильтры" Margin="8,0,0,0"
+                                Click="BtnApplyIpFilters_Click"
+                                ToolTip="Пересчитать проверку по заданному профилю ИП и галочкам СНО/НДС"/>
+                    </StackPanel>
+                </Grid>
 
-                <!-- Блок 2: Фильтр СНО и допустимых ставок НДС (галочками) -->
-                <Border Grid.Row="1" Background="#F1F5F9" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,0,0,10">
+                <!-- ===== Сводка ===== -->
+                <UniformGrid Grid.Row="1" Columns="5" Margin="0,0,-10,14">
+                    <Border Style="{StaticResource StatCard}">
+                        <StackPanel>
+                            <TextBlock Text="Чеков в выборке" Style="{StaticResource FieldLabel}"/>
+                            <TextBlock x:Name="TxtIpTotalCount" Text="0" FontSize="20" FontWeight="SemiBold"
+                                       Foreground="{StaticResource PrimaryBrush}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource StatCard}">
+                        <StackPanel>
+                            <TextBlock Text="С нарушениями" Style="{StaticResource FieldLabel}"/>
+                            <TextBlock x:Name="TxtIpErrorsCount" Text="0" FontSize="20" FontWeight="SemiBold"
+                                       Foreground="{StaticResource DangerBrush}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource StatCard}">
+                        <StackPanel>
+                            <TextBlock Text="Дубликатов" Style="{StaticResource FieldLabel}"/>
+                            <TextBlock x:Name="TxtIpDuplicatesCount" Text="0" FontSize="20" FontWeight="SemiBold"
+                                       Foreground="#B45309" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource StatCard}">
+                        <StackPanel>
+                            <TextBlock Text="ИП в выборке" Style="{StaticResource FieldLabel}"/>
+                            <TextBlock x:Name="TxtIpGroupsCount" Text="0" FontSize="20" FontWeight="SemiBold"
+                                       Foreground="{StaticResource TextPrimaryBrush}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource StatCard}">
+                        <StackPanel>
+                            <TextBlock Text="Касс в выборке" Style="{StaticResource FieldLabel}"/>
+                            <TextBlock x:Name="TxtIpCashboxesCount" Text="0" FontSize="20" FontWeight="SemiBold"
+                                       Foreground="{StaticResource TextPrimaryBrush}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </Border>
+                </UniformGrid>
+
+                <!-- ===== Профиль ИП и фильтры ===== -->
+                <Border Grid.Row="2" Style="{StaticResource CardBorder}" Margin="0,0,0,12">
                     <StackPanel>
-                        <WrapPanel VerticalAlignment="Center" Margin="0,0,0,8">
-                            <TextBlock Text="Разрешённые СНО:" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                            <CheckBox x:Name="ChkSnoPsn" Content="ПСН (Патент)" IsChecked="True" Margin="0,0,12,0" VerticalAlignment="Center"/>
-                            <CheckBox x:Name="ChkSnoUsnIncome" Content="УСН доход" IsChecked="True" Margin="0,0,12,0" VerticalAlignment="Center"/>
-                            <CheckBox x:Name="ChkSnoUsnDiff" Content="УСН доход-расход" IsChecked="True" Margin="0,0,12,0" VerticalAlignment="Center"/>
-                            <CheckBox x:Name="ChkSnoOsn" Content="ОСН" IsChecked="True" Margin="0,0,12,0" VerticalAlignment="Center"/>
-                            <CheckBox x:Name="ChkSnoEshn" Content="ЕСХН" IsChecked="True" Margin="0,0,18,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="Профиль ИП (ИНН) и параметры проверки" Style="{StaticResource SectionTitle}" Margin="0,0,0,10"/>
+
+                        <WrapPanel Margin="0,0,0,12">
+                            <StackPanel Margin="0,0,14,0">
+                                <TextBlock Text="ИНН предпринимателя" Style="{StaticResource FieldLabel}"/>
+                                <TextBox x:Name="TbProfileInn" Style="{StaticResource InputTextBox}" Width="150" Text="390600000000"/>
+                            </StackPanel>
+                            <StackPanel Margin="0,0,14,0">
+                                <TextBlock Text="Наименование ИП" Style="{StaticResource FieldLabel}"/>
+                                <TextBox x:Name="TbProfileName" Style="{StaticResource InputTextBox}" Width="240" Text="ИП Сизова Мария Александровна"/>
+                            </StackPanel>
+                            <StackPanel VerticalAlignment="Bottom" Margin="0,0,14,0">
+                                <CheckBox x:Name="ChkIsVatPayer" Content="ИП является плательщиком НДС"
+                                          Style="{StaticResource FilterCheckBox}" FontWeight="SemiBold"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom">
+                                <Button Content="Загрузить профиль" Style="{StaticResource SecondaryButton}"
+                                        Click="BtnLoadIpProfile_Click" ToolTip="Найти сохранённый профиль ИП по ИНН"/>
+                                <Button Content="Сохранить профиль ИП" Style="{StaticResource SecondaryButton}"
+                                        Margin="8,0,0,0" Click="BtnSaveIpProfile_Click"
+                                        ToolTip="Сохранить профиль по ИНН для повторного использования"/>
+                            </StackPanel>
                         </WrapPanel>
 
-                        <WrapPanel VerticalAlignment="Center">
-                            <TextBlock Text="Допустимые ставки НДС:" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                            <CheckBox x:Name="ChkVat0" Content="0%" Tag="0" Click="ChkVatRate_Click" Margin="0,0,10,0" VerticalAlignment="Center"/>
-                            <CheckBox x:Name="ChkVat5" Content="5%" Tag="5" Click="ChkVatRate_Click" Margin="0,0,10,0" VerticalAlignment="Center"/>
-                            <CheckBox x:Name="ChkVat7" Content="7%" Tag="7" Click="ChkVatRate_Click" Margin="0,0,10,0" VerticalAlignment="Center"/>
-                            <CheckBox x:Name="ChkVat10" Content="10%" Tag="10" Click="ChkVatRate_Click" Margin="0,0,10,0" VerticalAlignment="Center"/>
-                            <CheckBox x:Name="ChkVat20" Content="20%" Tag="20" Click="ChkVatRate_Click" Margin="0,0,10,0" VerticalAlignment="Center"/>
-                            <CheckBox x:Name="ChkVat22" Content="22%" Tag="22" Click="ChkVatRate_Click" Margin="0,0,14,0" VerticalAlignment="Center"/>
-                            <CheckBox x:Name="ChkVat5_105" Content="5/105" Tag="5/105" Click="ChkVatRate_Click" Margin="0,0,10,0" VerticalAlignment="Center"/>
-                            <CheckBox x:Name="ChkVat7_107" Content="7/107" Tag="7/107" Click="ChkVatRate_Click" Margin="0,0,10,0" VerticalAlignment="Center"/>
-                            <CheckBox x:Name="ChkVat10_110" Content="10/110" Tag="10/110" Click="ChkVatRate_Click" Margin="0,0,10,0" VerticalAlignment="Center"/>
-                            <CheckBox x:Name="ChkVat20_120" Content="20/120" Tag="20/120" Click="ChkVatRate_Click" Margin="0,0,10,0" VerticalAlignment="Center"/>
-                            <CheckBox x:Name="ChkVat22_122" Content="22/122" Tag="22/122" Click="ChkVatRate_Click" Margin="0,0,18,0" VerticalAlignment="Center"/>
+                        <Border BorderBrush="{StaticResource DividerBrush}" BorderThickness="0,1,0,0" Margin="0,0,0,10"/>
 
-                            <CheckBox x:Name="ChkOnlyErrors" Content="Показывать только чеки с ошибками" FontWeight="SemiBold" Foreground="#B91C1C" Margin="0,0,14,0" VerticalAlignment="Center"/>
-                            <Button Content="Применить фильтры" Click="BtnApplyIpFilters_Click" Padding="14,5" Background="#059669" Foreground="White" FontWeight="SemiBold"/>
+                        <WrapPanel Margin="0,0,0,8">
+                            <TextBlock Text="Разрешённые СНО:" FontSize="13" FontWeight="SemiBold"
+                                       Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <CheckBox x:Name="ChkSnoPsn" Content="ПСН (Патент)" Style="{StaticResource FilterCheckBox}" IsChecked="True"/>
+                            <CheckBox x:Name="ChkSnoUsnIncome" Content="УСН доход" Style="{StaticResource FilterCheckBox}" IsChecked="True"/>
+                            <CheckBox x:Name="ChkSnoUsnDiff" Content="УСН доход-расход" Style="{StaticResource FilterCheckBox}" IsChecked="True"/>
+                            <CheckBox x:Name="ChkSnoOsn" Content="ОСН" Style="{StaticResource FilterCheckBox}" IsChecked="True"/>
+                            <CheckBox x:Name="ChkSnoEshn" Content="ЕСХН" Style="{StaticResource FilterCheckBox}" IsChecked="True"/>
+                        </WrapPanel>
+
+                        <WrapPanel>
+                            <TextBlock Text="Допустимые ставки НДС:" FontSize="13" FontWeight="SemiBold"
+                                       Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <CheckBox x:Name="ChkVat0" Content="0%" Tag="0" Style="{StaticResource FilterCheckBox}" Click="ChkVatRate_Click"/>
+                            <CheckBox x:Name="ChkVat5" Content="5%" Tag="5" Style="{StaticResource FilterCheckBox}" Click="ChkVatRate_Click"/>
+                            <CheckBox x:Name="ChkVat7" Content="7%" Tag="7" Style="{StaticResource FilterCheckBox}" Click="ChkVatRate_Click"/>
+                            <CheckBox x:Name="ChkVat10" Content="10%" Tag="10" Style="{StaticResource FilterCheckBox}" Click="ChkVatRate_Click"/>
+                            <CheckBox x:Name="ChkVat20" Content="20%" Tag="20" Style="{StaticResource FilterCheckBox}" Click="ChkVatRate_Click"/>
+                            <CheckBox x:Name="ChkVat22" Content="22%" Tag="22" Style="{StaticResource FilterCheckBox}" Click="ChkVatRate_Click"/>
+                            <CheckBox x:Name="ChkVat5_105" Content="5/105" Tag="5/105" Style="{StaticResource FilterCheckBox}" Click="ChkVatRate_Click"/>
+                            <CheckBox x:Name="ChkVat7_107" Content="7/107" Tag="7/107" Style="{StaticResource FilterCheckBox}" Click="ChkVatRate_Click"/>
+                            <CheckBox x:Name="ChkVat10_110" Content="10/110" Tag="10/110" Style="{StaticResource FilterCheckBox}" Click="ChkVatRate_Click"/>
+                            <CheckBox x:Name="ChkVat20_120" Content="20/120" Tag="20/120" Style="{StaticResource FilterCheckBox}" Click="ChkVatRate_Click"/>
+                            <CheckBox x:Name="ChkVat22_122" Content="22/122" Tag="22/122" Style="{StaticResource FilterCheckBox}" Click="ChkVatRate_Click"/>
+
+                            <CheckBox x:Name="ChkOnlyErrors" Content="Показывать только чеки с ошибками"
+                                      Style="{StaticResource FilterCheckBox}" FontWeight="SemiBold"
+                                      Foreground="{StaticResource DangerBrush}" Margin="0,0,14,0"/>
                         </WrapPanel>
                     </StackPanel>
                 </Border>
 
+                <!-- ===== Раздельные вкладки по ИП и по кассам ===== -->
+                <TabControl Grid.Row="3" Style="{StaticResource ModernTabControl}">
+                    <TabItem Header="По ИП" Tag="&#xE77B;">
+                        <Border Style="{StaticResource CardBorder}" Padding="0">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="190"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
 
-                <!-- Блок 3: Раздельные вкладки по ИП, по кассам и список проверенных чеков -->
-                <TabControl Grid.Row="2">
-                    <TabItem Header="По ИП">
-                        <Grid>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="160"/>
-                                <RowDefinition Height="*"/>
-                            </Grid.RowDefinitions>
-                            <DataGrid x:Name="GridIpGroups" Grid.Row="0" AutoGenerateColumns="False" IsReadOnly="True" SelectionChanged="GridIpGroups_SelectionChanged">
-                                <DataGrid.Columns>
-                                    <DataGridTextColumn Header="ИП" Binding="{Binding IpName}" Width="260"/>
-                                    <DataGridTextColumn Header="ИНН" Binding="{Binding IpInn}" Width="140"/>
-                                    <DataGridTextColumn Header="Всего чеков" Binding="{Binding TotalReceipts}" Width="110"/>
-                                    <DataGridTextColumn Header="С ошибками" Binding="{Binding ErrorReceipts}" Width="110"/>
-                                    <DataGridTextColumn Header="Общая сумма, ₽" Binding="{Binding TotalSum, StringFormat={}{0:N2}}" Width="*"/>
-                                </DataGrid.Columns>
-                            </DataGrid>
-                            <DataGrid x:Name="GridIpReceipts" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" Margin="0,8,0,0">
-                                <DataGrid.Columns>
-                                    <DataGridTextColumn Header="ФД" Binding="{Binding FiscalDocumentNumber}" Width="80"/>
-                                    <DataGridTextColumn Header="Дата/время" Binding="{Binding SettlementDateText}" Width="145"/>
-                                    <DataGridTextColumn Header="Касса" Binding="{Binding CashRegisterName}" Width="180"/>
-                                    <DataGridTextColumn Header="СНО" Binding="{Binding TaxationSystem}" Width="110"/>
-                                    <DataGridTextColumn Header="Сумма, ₽" Binding="{Binding TotalSum, StringFormat={}{0:N2}}" Width="100"/>
-                                    <DataGridTextColumn Header="НДС, ₽" Binding="{Binding VatSum, StringFormat={}{0:N2}}" Width="90"/>
-                                    <DataGridTextColumn Header="Статус" Binding="{Binding ViolationStatus}" Width="140"/>
-                                    <DataGridTextColumn Header="Причина предупреждения / ошибки" Binding="{Binding ViolationMessage}" Width="*"/>
-                                </DataGrid.Columns>
-                            </DataGrid>
-                        </Grid>
+                                <DataGrid x:Name="GridIpGroups" Grid.Row="0" Style="{StaticResource AppDataGrid}"
+                                          SelectionChanged="GridIpGroups_SelectionChanged">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="ИП / Магазин" Binding="{Binding IpName}" Width="260"/>
+                                        <DataGridTextColumn Header="ИНН" Binding="{Binding IpInn}" Width="140" ElementStyle="{StaticResource CellCenter}"/>
+                                        <DataGridTextColumn Header="Всего чеков" Binding="{Binding TotalReceipts}" Width="110" ElementStyle="{StaticResource CellRight}"/>
+                                        <DataGridTextColumn Header="С ошибками" Binding="{Binding ErrorReceipts}" Width="110" ElementStyle="{StaticResource CellRight}"/>
+                                        <DataGridTextColumn Header="Общая сумма, ₽" Binding="{Binding TotalSum, StringFormat={}{0:N2}}" Width="*" ElementStyle="{StaticResource CellRight}"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+
+                                <DataGrid x:Name="GridIpReceipts" Grid.Row="1" Style="{StaticResource AppDataGrid}"
+                                          Margin="0,8,0,0">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="ФД" Binding="{Binding FiscalDocumentNumber}" Width="80" ElementStyle="{StaticResource CellRight}"/>
+                                        <DataGridTextColumn Header="Дата/время" Binding="{Binding SettlementDateText}" Width="145"/>
+                                        <DataGridTextColumn Header="Касса" Binding="{Binding CashRegisterName}" Width="180"/>
+                                        <DataGridTextColumn Header="СНО" Binding="{Binding TaxationSystem}" Width="110"/>
+                                        <DataGridTextColumn Header="Сумма, ₽" Binding="{Binding TotalSum, StringFormat={}{0:N2}}" Width="100" ElementStyle="{StaticResource CellRight}"/>
+                                        <DataGridTextColumn Header="НДС, ₽" Binding="{Binding VatSum, StringFormat={}{0:N2}}" Width="90" ElementStyle="{StaticResource CellRight}"/>
+                                        <DataGridTextColumn Header="Дубль" Binding="{Binding DuplicateText}" Width="70" ElementStyle="{StaticResource CellCenter}"/>
+                                        <DataGridTextColumn Header="Статус" Binding="{Binding ViolationStatus}" Width="140"/>
+                                        <DataGridTextColumn Header="Причина предупреждения / ошибки" Binding="{Binding ViolationMessage}" Width="*" MinWidth="260"/>
+                                        <DataGridTemplateColumn Header="Ссылка на чек" CellTemplate="{StaticResource ReceiptLinkCell}" Width="115"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </Grid>
+                        </Border>
                     </TabItem>
 
-                    <TabItem Header="По кассам">
-                        <Grid>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="160"/>
-                                <RowDefinition Height="*"/>
-                            </Grid.RowDefinitions>
-                            <DataGrid x:Name="GridCashboxGroups" Grid.Row="0" AutoGenerateColumns="False" IsReadOnly="True" SelectionChanged="GridCashboxGroups_SelectionChanged">
-                                <DataGrid.Columns>
-                                    <DataGridTextColumn Header="Касса" Binding="{Binding CashRegisterName}" Width="240"/>
-                                    <DataGridTextColumn Header="ИП / Магазин" Binding="{Binding IpName}" Width="240"/>
-                                    <DataGridTextColumn Header="Всего чеков" Binding="{Binding TotalReceipts}" Width="110"/>
-                                    <DataGridTextColumn Header="С ошибками" Binding="{Binding ErrorReceipts}" Width="110"/>
-                                    <DataGridTextColumn Header="Общая сумма, ₽" Binding="{Binding TotalSum, StringFormat={}{0:N2}}" Width="*"/>
-                                </DataGrid.Columns>
-                            </DataGrid>
-                            <DataGrid x:Name="GridCashboxReceipts" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" Margin="0,8,0,0">
-                                <DataGrid.Columns>
-                                    <DataGridTextColumn Header="ФД" Binding="{Binding FiscalDocumentNumber}" Width="80"/>
-                                    <DataGridTextColumn Header="Дата/время" Binding="{Binding SettlementDateText}" Width="145"/>
-                                    <DataGridTextColumn Header="ИП" Binding="{Binding IpName}" Width="180"/>
-                                    <DataGridTextColumn Header="СНО" Binding="{Binding TaxationSystem}" Width="110"/>
-                                    <DataGridTextColumn Header="Сумма, ₽" Binding="{Binding TotalSum, StringFormat={}{0:N2}}" Width="100"/>
-                                    <DataGridTextColumn Header="НДС, ₽" Binding="{Binding VatSum, StringFormat={}{0:N2}}" Width="90"/>
-                                    <DataGridTextColumn Header="Статус" Binding="{Binding ViolationStatus}" Width="140"/>
-                                    <DataGridTextColumn Header="Причина предупреждения / ошибки" Binding="{Binding ViolationMessage}" Width="*"/>
-                                </DataGrid.Columns>
-                            </DataGrid>
-                        </Grid>
+                    <TabItem Header="По кассам" Tag="&#xE8AD;">
+                        <Border Style="{StaticResource CardBorder}" Padding="0">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="190"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+
+                                <DataGrid x:Name="GridCashboxGroups" Grid.Row="0" Style="{StaticResource AppDataGrid}"
+                                          SelectionChanged="GridCashboxGroups_SelectionChanged">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Касса" Binding="{Binding CashRegisterName}" Width="240"/>
+                                        <DataGridTextColumn Header="ИП / Магазин" Binding="{Binding IpName}" Width="240"/>
+                                        <DataGridTextColumn Header="Всего чеков" Binding="{Binding TotalReceipts}" Width="110" ElementStyle="{StaticResource CellRight}"/>
+                                        <DataGridTextColumn Header="С ошибками" Binding="{Binding ErrorReceipts}" Width="110" ElementStyle="{StaticResource CellRight}"/>
+                                        <DataGridTextColumn Header="Общая сумма, ₽" Binding="{Binding TotalSum, StringFormat={}{0:N2}}" Width="*" ElementStyle="{StaticResource CellRight}"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+
+                                <DataGrid x:Name="GridCashboxReceipts" Grid.Row="1" Style="{StaticResource AppDataGrid}"
+                                          Margin="0,8,0,0">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="ФД" Binding="{Binding FiscalDocumentNumber}" Width="80" ElementStyle="{StaticResource CellRight}"/>
+                                        <DataGridTextColumn Header="Дата/время" Binding="{Binding SettlementDateText}" Width="145"/>
+                                        <DataGridTextColumn Header="ИП" Binding="{Binding IpName}" Width="180"/>
+                                        <DataGridTextColumn Header="СНО" Binding="{Binding TaxationSystem}" Width="110"/>
+                                        <DataGridTextColumn Header="Сумма, ₽" Binding="{Binding TotalSum, StringFormat={}{0:N2}}" Width="100" ElementStyle="{StaticResource CellRight}"/>
+                                        <DataGridTextColumn Header="НДС, ₽" Binding="{Binding VatSum, StringFormat={}{0:N2}}" Width="90" ElementStyle="{StaticResource CellRight}"/>
+                                        <DataGridTextColumn Header="Дубль" Binding="{Binding DuplicateText}" Width="70" ElementStyle="{StaticResource CellCenter}"/>
+                                        <DataGridTextColumn Header="Статус" Binding="{Binding ViolationStatus}" Width="140"/>
+                                        <DataGridTextColumn Header="Причина предупреждения / ошибки" Binding="{Binding ViolationMessage}" Width="*" MinWidth="260"/>
+                                        <DataGridTemplateColumn Header="Ссылка на чек" CellTemplate="{StaticResource ReceiptLinkCell}" Width="115"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </Grid>
+                        </Border>
                     </TabItem>
                 </TabControl>
+
+                <!-- ===== Строка состояния ===== -->
+                <Border Grid.Row="4" Margin="0,10,0,0" Padding="12,6" Background="White"
+                        BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" CornerRadius="8">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Ellipse Width="8" Height="8" Fill="#22C55E" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <TextBlock x:Name="TxtIpStatus" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}"
+                                   VerticalAlignment="Center" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </Border>
             </Grid>
         </TabItem>
 
