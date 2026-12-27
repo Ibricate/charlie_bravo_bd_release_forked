@@ -92,9 +92,21 @@
                                 <TextBlock Text="Импортировать файлы" Margin="8,0,0,0"/>
                             </StackPanel>
                         </Button>
+                        <CheckBox x:Name="ChkExportWarnings" Content="включая предупреждения и дубликаты"
+                                  VerticalAlignment="Center" Margin="14,0,8,0" IsChecked="False"
+                                  Foreground="{StaticResource TextSecondaryBrush}"
+                                  ToolTip="Если отмечено, в экспорт попадут также чеки с предупреждениями и строки-дубликаты. По умолчанию выгружаются только чеки с ошибками."/>
+                        <Button x:Name="BtnExportErrors" Style="{StaticResource SecondaryButton}" Click="BtnExportErrors_Click"
+                                IsEnabled="False"
+                                ToolTip="Сохранить только чеки с ошибками в формате исходного пакета (XLSX, XML или CSV) с сохранением всех полей и оформления импортного документа. Если пакет не выбран — выгружаются все пакеты с ошибками в выбранную папку.">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE74E;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center"/>
+                                <TextBlock Text="Экспорт ошибок" Margin="8,0,0,0"/>
+                            </StackPanel>
+                        </Button>
                         <Button x:Name="BtnDelete" Style="{StaticResource DangerButton}" Content="Удалить источник"
                                 Margin="8,0,0,0" IsEnabled="False" Click="BtnDelete_Click"
-                                ToolTip="Удалить выбранный пакет импорта вместе с его чеками, реквизитами и журналом"/>
+                                ToolTip="Удалить выбранный пакет импорта вместе с его чеками, реквизитами, журналом и снимком исходного файла"/>
                         <Button x:Name="BtnDemo" Style="{StaticResource SecondaryButton}" Content="Демо-данные"
                                 Margin="8,0,0,0" Click="BtnDemo_Click"
                                 ToolTip="Импортировать демонстрационные файлы из папки Samples"/>

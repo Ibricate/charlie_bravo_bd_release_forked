@@ -18,7 +18,7 @@ namespace charlie_bravo_bd.DataBase;
 /// У каждого модуля остаётся свой <c>DbContext</c>, но все они смотрят в один файл.
 /// Чтобы таблицы и индексы не конфликтовали, у модулей есть префиксы:
 /// <list type="bullet">
-/// <item>Bravo — <c>ImportPackages</c>, <c>Receipts</c>, <c>SourceRequisites</c>, <c>RowLogs</c>;</item>
+/// <item>Bravo — <c>ImportPackages</c>, <c>ImportSourceFiles</c> (снимок исходного файла для экспорта ошибок), <c>Receipts</c>, <c>SourceRequisites</c>, <c>RowLogs</c> (сырые поля строки в <c>RawFieldsJson</c>);</item>
 /// <item>Charlie — <c>Charlie*</c>;</item>
 /// <item>FiscalImport — <c>Fiscal*</c>;</item>
 /// <item>FileCheck — <c>Validation*</c>;</item>

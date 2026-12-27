@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using CheckControl.Core.Data;
+using CheckControl.Core.Export;
 using CheckControl.Core.Import;
 using CheckControl.Core.Models;
 using Microsoft.EntityFrameworkCore;
@@ -13,6 +14,8 @@ public partial class MainWindow : Window
 {
     private readonly CheckControlDbContextFactory _factory;
     private readonly ImportService _importService;
+    private readonly ErrorReceiptExportService _exportService;
+    private bool _isExporting;
 
     public MainWindow()
     {
@@ -30,6 +33,7 @@ public partial class MainWindow : Window
 
         _factory = new CheckControlDbContextFactory(options);
         _importService = new ImportService(_factory);
+        _exportService = new ErrorReceiptExportService(_factory);
 
         using (var db = _factory.CreateDbContext())
         {
@@ -64,11 +68,17 @@ public partial class MainWindow : Window
         GridPackages.ItemsSource = packages;
         GridChecks.ItemsSource = checks;
         GridLogs.ItemsSource = logs;
+        UpdateExportButtonState();
 
         if (selectedId is not null)
         {
             GridPackages.SelectedItem = packages.FirstOrDefault(p => p.Id == selectedId);
         }
+    }
+
+    private void UpdateExportButtonState()
+    {
+        BtnExportErrors.IsEnabled = !_isExporting && GridPackages.Items.Count > 0;
     }
 
     private void BtnImport_Click(object sender, RoutedEventArgs e)
@@ -143,6 +153,153 @@ public partial class MainWindow : Window
     }
 
     private void BtnRefresh_Click(object sender, RoutedEventArgs e) => RefreshAll();
+
+    // ---------- Экспорт только чеков с ошибками ----------
+
+    private ErrorExportOptions BuildExportOptions() => new()
+    {
+        IncludeWarnings = ChkExportWarnings.IsChecked == true,
+        IncludeDuplicates = ChkExportWarnings.IsChecked == true
+    };
+
+    private async void BtnExportErrors_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isExporting)
+        {
+            return;
+        }
+
+        var options = BuildExportOptions();
+        var selected = GridPackages.SelectedItem as ImportPackage;
+
+        if (selected is not null && !HasExportableRows(selected.Id, options))
+        {
+            var hint = options.IncludeWarnings
+                ? "В пакете нет ни чеков с ошибками, ни предупреждений, ни дубликатов."
+                : "В пакете нет чеков с ошибками. Если нужны также предупреждения и дубликаты — отметьте флажок «включая предупреждения и дубликаты».";
+            MessageBox.Show(hint, "Экспорт ошибок", MessageBoxButton.OK, MessageBoxImage.Information);
+            TxtStatus.Text = hint;
+            return;
+        }
+
+        if (selected is null)
+        {
+            var folderDialog = new OpenFolderDialog
+            {
+                Title = "Выберите папку для сохранения чеков с ошибками",
+                Multiselect = false
+            };
+
+            if (folderDialog.ShowDialog(this) != true)
+            {
+                return;
+            }
+
+            var directory = folderDialog.FolderName;
+            await RunExportAsync(
+                () => _exportService.ExportAllAsync(directory, options),
+                "Экспорт чеков с ошибками по всем пакетам");
+            return;
+        }
+
+        var extension = selected.Format switch
+        {
+            FileFormat.Xlsx => ".xlsx",
+            FileFormat.Xml => ".xml",
+            _ => ".csv"
+        };
+        var filter = selected.Format switch
+        {
+            FileFormat.Xlsx => "Excel (*.xlsx)|*.xlsx",
+            FileFormat.Xml => "XML (*.xml)|*.xml",
+            _ => "CSV (*.csv)|*.csv"
+        };
+        var baseName = Path.GetFileNameWithoutExtension(selected.FileName);
+        if (string.IsNullOrWhiteSpace(baseName))
+        {
+            baseName = "receipts";
+        }
+
+        var dialog = new SaveFileDialog
+        {
+            Title = "Сохранить чеки с ошибками",
+            Filter = filter + "|Все файлы (*.*)|*.*",
+            DefaultExt = extension.TrimStart('.'),
+            AddExtension = true,
+            OverwritePrompt = true,
+            FileName = baseName + "_ошибки" + extension
+        };
+
+        if (dialog.ShowDialog(this) != true)
+        {
+            return;
+        }
+
+        var packageId = selected.Id;
+        var outputPath = dialog.FileName;
+        await RunExportAsync(
+            () => _exportService.ExportPackageAsync(packageId, outputPath, options),
+            "Экспорт чеков с ошибками");
+    }
+
+    private async Task RunExportAsync(Func<Task<ErrorExportResult>> export, string title)
+    {
+        _isExporting = true;
+        UpdateExportButtonState();
+        try
+        {
+            TxtStatus.Text = title + "…";
+            var result = await export();
+
+            if (result.FilesCreated > 0)
+            {
+                TxtStatus.Text = $"{title}: файлов {result.FilesCreated}, строк {result.TotalExportedRows}. {result.Summary}";
+                var files = result.Packages.Where(p => p.HasFile).ToList();
+                var text = string.Join(Environment.NewLine, files.Select(p => p.Message)) +
+                           Environment.NewLine + Environment.NewLine + "Сохранено:" + Environment.NewLine +
+                           string.Join(Environment.NewLine, files.Select(p => p.OutputPath));
+                MessageBox.Show(text, title, MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            else
+            {
+                TxtStatus.Text = result.Summary;
+                MessageBox.Show(result.Summary, title, MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+        }
+        catch (Exception ex)
+        {
+            TxtStatus.Text = $"{title}: ошибка — {ex.Message}";
+            MessageBox.Show("Не удалось выполнить экспорт: " + ex.Message, title, MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            _isExporting = false;
+            UpdateExportButtonState();
+        }
+    }
+
+    private bool HasExportableRows(int packageId, ErrorExportOptions options)
+    {
+        using var db = _factory.CreateDbContext();
+
+        if (db.RowLogs.Any(l => l.ImportPackageId == packageId && l.Status == RowStatus.Error))
+        {
+            return true;
+        }
+
+        if (db.Receipts.Any(r => r.ImportPackageId == packageId && r.ValidationStatus == ValidationStatus.Error))
+        {
+            return true;
+        }
+
+        if (!options.IncludeWarnings)
+        {
+            return false;
+        }
+
+        return db.RowLogs.Any(l => l.ImportPackageId == packageId && l.Status == RowStatus.Warning)
+               || db.Receipts.Any(r => r.ImportPackageId == packageId && r.ValidationStatus == ValidationStatus.Warning);
+    }
 
     private void GridPackages_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {

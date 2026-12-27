@@ -120,24 +120,7 @@ public static class ReceiptFileParser
             PeriodTo = ParseDate(Attribute(root, "periodTo", "dateTo", "конецПериода"))
         };
 
-        var candidates = root.DescendantsAndSelf()
-            .Where(IsReceiptElement)
-            .Where(e => !e.Ancestors().Any(IsReceiptElement))
-            .ToList();
-
-        if (candidates.Count == 0)
-        {
-            // Файл может содержать один чек без обёртки <Receipt>.
-            if (root.HasElements)
-            {
-                var childContainers = root.Elements().Where(e => e.HasElements).ToList();
-                candidates.AddRange(childContainers.Count > 0 ? childContainers : new[] { root });
-            }
-            else
-            {
-                throw new FormatException("В XML не найдены записи чеков.");
-            }
-        }
+        var candidates = SelectReceiptElements(document);
 
         foreach (var element in candidates)
         {
@@ -161,10 +144,9 @@ public static class ReceiptFileParser
                 continue;
             }
 
-            var lineInfo = (IXmlLineInfo)element;
             parsed.Rows.Add(new ParsedRow
             {
-                SourceLine = lineInfo.HasLineInfo() ? lineInfo.LineNumber : parsed.Rows.Count + 1,
+                SourceLine = GetSourceLine(element, parsed.Rows.Count + 1),
                 Fields = fields
             });
         }
@@ -175,6 +157,44 @@ public static class ReceiptFileParser
         }
 
         return parsed;
+    }
+
+    /// <summary>
+    /// Отбирает элементы чеков из XML-документа по тем же правилам, что и при импорте.
+    /// Используется также экспортом чеков с ошибками, чтобы вырезать из копии исходного
+    /// XML-документа лишние элементы, сохранив остальное оформление.
+    /// </summary>
+    internal static List<XElement> SelectReceiptElements(XDocument document)
+    {
+        var root = document.Root ?? throw new FormatException("XML-документ пуст.");
+
+        var candidates = root.DescendantsAndSelf()
+            .Where(IsReceiptElement)
+            .Where(e => !e.Ancestors().Any(IsReceiptElement))
+            .ToList();
+
+        if (candidates.Count == 0)
+        {
+            // Файл может содержать один чек без обёртки <Receipt>.
+            if (root.HasElements)
+            {
+                var childContainers = root.Elements().Where(e => e.HasElements).ToList();
+                candidates.AddRange(childContainers.Count > 0 ? childContainers : new[] { root });
+            }
+            else
+            {
+                throw new FormatException("В XML не найдены записи чеков.");
+            }
+        }
+
+        return candidates;
+    }
+
+    /// <summary>Номер строки элемента в исходном XML (как при импорте).</summary>
+    internal static int GetSourceLine(XElement element, int fallback)
+    {
+        var lineInfo = (IXmlLineInfo)element;
+        return lineInfo.HasLineInfo() ? lineInfo.LineNumber : fallback;
     }
 
     private static void Flatten(XElement element, string prefix, List<RawField> fields)
@@ -238,30 +258,49 @@ public static class ReceiptFileParser
     private static string ReadText(string path, out byte[] bytes)
     {
         bytes = File.ReadAllBytes(path);
+        return DecodeText(bytes, out _, out _);
+    }
 
+    /// <summary>
+    /// Декодирует текст так же, как при импорте, и возвращает кодировку и BOM,
+    /// чтобы экспорт CSV мог записать файл в исходной кодировке.
+    /// </summary>
+    internal static string DecodeText(byte[] bytes, out Encoding encoding, out byte[] preamble)
+    {
         if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
         {
+            encoding = new UTF8Encoding(false);
+            preamble = new byte[] { 0xEF, 0xBB, 0xBF };
             return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
         }
 
         if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
         {
+            encoding = Encoding.Unicode;
+            preamble = new byte[] { 0xFF, 0xFE };
             return Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
         }
 
         if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
         {
+            encoding = Encoding.BigEndianUnicode;
+            preamble = new byte[] { 0xFE, 0xFF };
             return Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
         }
 
         try
         {
             var strictUtf8 = new UTF8Encoding(false, true);
-            return strictUtf8.GetString(bytes);
+            var text = strictUtf8.GetString(bytes);
+            encoding = new UTF8Encoding(false);
+            preamble = Array.Empty<byte>();
+            return text;
         }
         catch (DecoderFallbackException)
         {
-            return Encoding.GetEncoding(1251).GetString(bytes);
+            encoding = Encoding.GetEncoding(1251);
+            preamble = Array.Empty<byte>();
+            return encoding.GetString(bytes);
         }
     }
 }
