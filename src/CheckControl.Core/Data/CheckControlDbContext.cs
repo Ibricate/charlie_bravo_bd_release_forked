@@ -6,7 +6,8 @@ namespace CheckControl.Core.Data;
 /// <summary>
 /// Контекст EF Core. Схема БД:
 /// ImportPackages (1) ──&lt; Receipts (1) ──&lt; SourceRequisites,
-/// ImportPackages (1) ──&lt; RowLogs (журнал результатов обработки строк).
+/// ImportPackages (1) ──&lt; RowLogs (журнал результатов обработки строк),
+/// ImportPackages (1) ──1 ImportSourceFiles (снимок исходного файла для экспорта с ошибками).
 /// </summary>
 public class CheckControlDbContext : DbContext
 {
@@ -26,6 +27,9 @@ public class CheckControlDbContext : DbContext
 
     /// <summary>Журнал результатов обработки строк.</summary>
     public DbSet<RowLog> RowLogs => Set<RowLog>();
+
+    /// <summary>Снимки исходных файлов пакетов импорта (для экспорта чеков с ошибками).</summary>
+    public DbSet<ImportSourceFile> ImportSourceFiles => Set<ImportSourceFile>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -128,6 +132,7 @@ public class CheckControlDbContext : DbContext
             e.Property(x => x.Message).HasMaxLength(1000);
             e.Property(x => x.CheckUid).HasMaxLength(64);
             e.Property(x => x.SourceFile).IsRequired().HasMaxLength(260);
+            // RawFieldsJson намеренно без ограничения длины: строка хранится целиком.
 
             e.HasOne(x => x.ImportPackage)
                 .WithMany(p => p.RowLogs)
@@ -137,6 +142,23 @@ public class CheckControlDbContext : DbContext
 
             e.HasIndex(x => x.ImportPackageId).HasDatabaseName("IX_RowLogs_ImportPackageId");
             e.HasIndex(x => x.Status).HasDatabaseName("IX_RowLogs_Status");
+        });
+
+        modelBuilder.Entity<ImportSourceFile>(e =>
+        {
+            e.ToTable("ImportSourceFiles");
+            e.HasKey(x => x.ImportPackageId);
+
+            e.Property(x => x.FileName).IsRequired().HasMaxLength(260);
+            e.Property(x => x.FileHash).IsRequired().HasMaxLength(64);
+            e.Property(x => x.Format).HasConversion<string>().HasMaxLength(8);
+            e.Property(x => x.Content).IsRequired();
+
+            e.HasOne(x => x.ImportPackage)
+                .WithMany(p => p.SourceFiles)
+                .HasForeignKey(x => x.ImportPackageId)
+                .OnDelete(DeleteBehavior.Cascade)
+                .HasConstraintName("FK_ImportSourceFiles_ImportPackages");
         });
     }
 }

@@ -91,8 +91,21 @@ CREATE TABLE RowLogs (
     Status          TEXT    NOT NULL,            -- Success | Warning | Error
     Message         TEXT    NULL,
     CheckUid        TEXT    NULL,
-    SourceFile      TEXT    NOT NULL
+    SourceFile      TEXT    NOT NULL,
+    RawFieldsJson   TEXT    NULL                 -- все «сырые» поля строки: [{"Name":"...","Value":"..."}]
 );
 
 CREATE INDEX IX_RowLogs_ImportPackageId ON RowLogs (ImportPackageId);
 CREATE INDEX IX_RowLogs_Status ON RowLogs (Status);
+
+-- Полный снимок исходного файла пакета (байты «как есть»).
+-- Используется экспортом чеков с ошибками, чтобы сохранить все поля
+-- и оформление импортного документа (стили, объединения ячеек, ширины колонок и т. п.).
+CREATE TABLE ImportSourceFiles (
+    ImportPackageId INTEGER NOT NULL PRIMARY KEY REFERENCES ImportPackages (Id) ON DELETE CASCADE,
+    FileName        TEXT    NOT NULL,
+    Format          TEXT    NOT NULL,            -- Csv | Xml | Xlsx
+    FileHash        TEXT    NOT NULL,
+    SizeBytes       INTEGER NOT NULL,
+    Content         BLOB    NOT NULL
+);

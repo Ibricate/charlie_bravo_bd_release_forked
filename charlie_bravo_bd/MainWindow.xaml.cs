@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using charlie_bravo_bd.DataBase;
 using CheckControl.Core.Data;
+using CheckControl.Core.Export;
 using CheckControl.Core.Import;
 using CheckControl.Core.Models;
 using DataVault.App;
@@ -23,6 +24,7 @@ public partial class MainWindow : Window
 {
     private readonly CheckControlDbContextFactory _factory;
     private readonly ImportService _importService;
+    private readonly ErrorReceiptExportService _exportService;
 
     private FileCheckViewModel? _fileCheck;
     private FiscalImportViewModel? _fiscalImport;
@@ -31,6 +33,7 @@ public partial class MainWindow : Window
     private bool _suppressPackageSelection;
     private bool _suppressIpSelectionSync;
     private bool _isImporting;
+    private bool _isExporting;
 
     public MainWindow()
     {
@@ -42,6 +45,7 @@ public partial class MainWindow : Window
         _factory = new CheckControlDbContextFactory(
             CommonDatabase.CreateOptions<CheckControlDbContext>());
         _importService = new ImportService(_factory);
+        _exportService = new ErrorReceiptExportService(_factory);
 
         TxtDbPath.Text = "БД: " + CommonDatabase.DatabasePath;
         TxtDbPath.ToolTip = CommonDatabase.DatabasePath;
@@ -537,6 +541,12 @@ public partial class MainWindow : Window
         ChecksEmpty.Visibility = checks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         LogsEmpty.Visibility = logs.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         BtnDelete.IsEnabled = selected is not null;
+        UpdateExportButtonState();
+    }
+
+    private void UpdateExportButtonState()
+    {
+        BtnExportErrors.IsEnabled = !_isImporting && !_isExporting && GridPackages.Items.Count > 0;
     }
 
     private void GridPackages_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -650,8 +660,8 @@ public partial class MainWindow : Window
 
         var confirmed = MessageBox.Show(
             $"Удалить источник (пакет импорта) №{package.Id} «{package.FileName}»?\n\n" +
-            $"Вместе с ним будут удалены чеки этого пакета ({package.ImportedRecords}), их исходные реквизиты " +
-            $"и журнал обработки строк. Действие необратимо.",
+            $"Вместе с ним будут удалены чеки этого пакета ({package.ImportedRecords}), их исходные реквизиты, " +
+            $"журнал обработки строк и сохранённый снимок исходного файла. Действие необратимо.",
             "Удаление источника",
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning);
@@ -672,12 +682,13 @@ public partial class MainWindow : Window
                 db.SourceRequisites.Where(s => receiptIds.Contains(s.ReceiptId)).ExecuteDelete();
                 db.Receipts.Where(r => r.ImportPackageId == package.Id).ExecuteDelete();
                 db.RowLogs.Where(l => l.ImportPackageId == package.Id).ExecuteDelete();
+                db.ImportSourceFiles.Where(s => s.ImportPackageId == package.Id).ExecuteDelete();
                 db.Packages.Where(p => p.Id == package.Id).ExecuteDelete();
             }
 
             RefreshAll();
             TxtStatus.Text =
-                $"Источник «{package.FileName}» удалён вместе с чеками ({package.ImportedRecords}), реквизитами и журналом обработки строк.";
+                $"Источник «{package.FileName}» удалён вместе с чеками ({package.ImportedRecords}), реквизитами, журналом обработки строк и снимком исходного файла.";
         }
         catch (Exception ex)
         {
@@ -687,6 +698,153 @@ public partial class MainWindow : Window
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
         }
+    }
+
+    // ---------- Экспорт только чеков с ошибками ----------
+
+    private ErrorExportOptions BuildExportOptions() => new()
+    {
+        IncludeWarnings = ChkExportWarnings.IsChecked == true,
+        IncludeDuplicates = ChkExportWarnings.IsChecked == true
+    };
+
+    private async void BtnExportErrors_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isExporting)
+        {
+            return;
+        }
+
+        var options = BuildExportOptions();
+        var selected = GridPackages.SelectedItem as ImportPackage;
+
+        if (selected is not null && !HasExportableRows(selected.Id, options))
+        {
+            var hint = options.IncludeWarnings
+                ? "В пакете нет ни чеков с ошибками, ни предупреждений, ни дубликатов."
+                : "В пакете нет чеков с ошибками. Если нужны также предупреждения и дубликаты — отметьте флажок «включая предупреждения и дубликаты».";
+            MessageBox.Show(this, hint, "Экспорт ошибок", MessageBoxButton.OK, MessageBoxImage.Information);
+            TxtStatus.Text = hint;
+            return;
+        }
+
+        if (selected is null)
+        {
+            var folderDialog = new OpenFolderDialog
+            {
+                Title = "Выберите папку для сохранения чеков с ошибками",
+                Multiselect = false
+            };
+
+            if (folderDialog.ShowDialog(this) != true)
+            {
+                return;
+            }
+
+            var directory = folderDialog.FolderName;
+            await RunExportAsync(
+                () => _exportService.ExportAllAsync(directory, options),
+                "Экспорт чеков с ошибками по всем пакетам");
+            return;
+        }
+
+        var extension = selected.Format switch
+        {
+            CheckControl.Core.Models.FileFormat.Xlsx => ".xlsx",
+            CheckControl.Core.Models.FileFormat.Xml => ".xml",
+            _ => ".csv"
+        };
+        var filter = selected.Format switch
+        {
+            CheckControl.Core.Models.FileFormat.Xlsx => "Excel (*.xlsx)|*.xlsx",
+            CheckControl.Core.Models.FileFormat.Xml => "XML (*.xml)|*.xml",
+            _ => "CSV (*.csv)|*.csv"
+        };
+        var baseName = Path.GetFileNameWithoutExtension(selected.FileName);
+        if (string.IsNullOrWhiteSpace(baseName))
+        {
+            baseName = "receipts";
+        }
+
+        var dialog = new SaveFileDialog
+        {
+            Title = "Сохранить чеки с ошибками",
+            Filter = filter + "|Все файлы (*.*)|*.*",
+            DefaultExt = extension.TrimStart('.'),
+            AddExtension = true,
+            OverwritePrompt = true,
+            FileName = baseName + "_ошибки" + extension
+        };
+
+        if (dialog.ShowDialog(this) != true)
+        {
+            return;
+        }
+
+        var packageId = selected.Id;
+        var outputPath = dialog.FileName;
+        await RunExportAsync(
+            () => _exportService.ExportPackageAsync(packageId, outputPath, options),
+            "Экспорт чеков с ошибками");
+    }
+
+    private async Task RunExportAsync(Func<Task<ErrorExportResult>> export, string title)
+    {
+        _isExporting = true;
+        UpdateExportButtonState();
+        try
+        {
+            TxtStatus.Text = title + "…";
+            var result = await export();
+
+            if (result.FilesCreated > 0)
+            {
+                TxtStatus.Text = $"{title}: файлов {result.FilesCreated}, строк {result.TotalExportedRows}. {result.Summary}";
+                var files = result.Packages.Where(p => p.HasFile).ToList();
+                var text = string.Join(Environment.NewLine, files.Select(p => p.Message)) +
+                           Environment.NewLine + Environment.NewLine + "Сохранено:" + Environment.NewLine +
+                           string.Join(Environment.NewLine, files.Select(p => p.OutputPath));
+                MessageBox.Show(this, text, title, MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            else
+            {
+                TxtStatus.Text = result.Summary;
+                MessageBox.Show(this, result.Summary, title, MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+        }
+        catch (Exception ex)
+        {
+            TxtStatus.Text = $"{title}: ошибка — {ex.Message}";
+            MessageBox.Show(this, "Не удалось выполнить экспорт: " + ex.Message, title, MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            _isExporting = false;
+            UpdateExportButtonState();
+        }
+    }
+
+    private bool HasExportableRows(int packageId, ErrorExportOptions options)
+    {
+        using var db = _factory.CreateDbContext();
+
+        if (db.RowLogs.Any(l => l.ImportPackageId == packageId && l.Status == RowStatus.Error))
+        {
+            return true;
+        }
+
+        if (db.Receipts.Any(r => r.ImportPackageId == packageId && r.ValidationStatus == ValidationStatus.Error))
+        {
+            return true;
+        }
+
+        if (!options.IncludeWarnings)
+        {
+            return false;
+        }
+
+        return db.RowLogs.Any(l => l.ImportPackageId == packageId && l.Status == RowStatus.Warning)
+               || db.Receipts.Any(r => r.ImportPackageId == packageId && r.ValidationStatus == ValidationStatus.Warning);
     }
 
     // ---------- Импорт и автоматическая обработка ----------
@@ -721,6 +879,7 @@ public partial class MainWindow : Window
 
         _isImporting = true;
         BtnImport.IsEnabled = false;
+        UpdateExportButtonState();
         try
         {
             var results = new List<ImportResult>();
@@ -846,6 +1005,7 @@ public partial class MainWindow : Window
         {
             _isImporting = false;
             BtnImport.IsEnabled = true;
+            UpdateExportButtonState();
         }
     }
 }

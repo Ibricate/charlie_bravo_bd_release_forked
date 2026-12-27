@@ -70,6 +70,9 @@ public class ImportPackage
     /// <summary>Журнал результатов обработки строк этого пакета.</summary>
     public List<RowLog> RowLogs { get; set; } = new();
 
+    /// <summary>Снимок исходного файла пакета (не более одного; нужен для экспорта с ошибками).</summary>
+    public List<ImportSourceFile> SourceFiles { get; set; } = new();
+
     [NotMapped]
     public string StatusText => DisplayText.PackageStatusText(Status);
 

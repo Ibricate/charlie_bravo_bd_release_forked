@@ -57,7 +57,17 @@ public sealed class ImportService
             return ImportResult.Failed(fileInfo.Name, $"Не удалось определить формат файла: {ex.Message}");
         }
 
-        var hash = ComputeFileHash(path);
+        byte[] sourceBytes;
+        try
+        {
+            sourceBytes = File.ReadAllBytes(path);
+        }
+        catch (Exception ex)
+        {
+            return ImportResult.Failed(fileInfo.Name, $"Не удалось прочитать файл: {ex.Message}");
+        }
+
+        var hash = ComputeFileHash(sourceBytes);
 
         using var db = _factory.CreateDbContext();
 
@@ -85,6 +95,9 @@ public sealed class ImportService
                 Message = ex.Message,
                 SourceFile = fileInfo.Name
             });
+            // Снимок исходного файла сохраняется и для неразобранного файла:
+            // его можно выгрузить как есть или разобрать позже.
+            failedPackage.SourceFiles.Add(CreateSourceFile(fileInfo, format, hash, sourceBytes));
 
             db.Packages.Add(failedPackage);
             db.SaveChanges();
@@ -95,6 +108,7 @@ public sealed class ImportService
         cancellationToken.ThrowIfCancellationRequested();
 
         var package = CreatePackage(fileInfo, format, hash, parsed);
+        package.SourceFiles.Add(CreateSourceFile(fileInfo, format, hash, sourceBytes));
         var receipts = new List<Receipt>();
         var rowLogs = new List<RowLog>();
         var errors = new List<string>();
@@ -124,7 +138,8 @@ public sealed class ImportService
                     SourceLine = row.SourceLine,
                     Status = RowStatus.Error,
                     Message = reason,
-                    SourceFile = fileInfo.Name
+                    SourceFile = fileInfo.Name,
+                    RawFieldsJson = RawFieldsCodec.Serialize(row.Fields)
                 });
                 continue;
             }
@@ -139,7 +154,8 @@ public sealed class ImportService
                     Status = RowStatus.Warning,
                     Message = $"повторный чек: уже импортирован (ID {ShortUid(receipt.CheckUid)})",
                     CheckUid = receipt.CheckUid,
-                    SourceFile = fileInfo.Name
+                    SourceFile = fileInfo.Name,
+                    RawFieldsJson = RawFieldsCodec.Serialize(row.Fields)
                 });
                 continue;
             }
@@ -155,7 +171,8 @@ public sealed class ImportService
                     Status = RowStatus.Warning,
                     Message = receipt.ValidationMessage ?? "есть замечания",
                     CheckUid = receipt.CheckUid,
-                    SourceFile = fileInfo.Name
+                    SourceFile = fileInfo.Name,
+                    RawFieldsJson = RawFieldsCodec.Serialize(row.Fields)
                 });
             }
             else
@@ -167,7 +184,8 @@ public sealed class ImportService
                     Status = RowStatus.Success,
                     Message = "чек принят",
                     CheckUid = receipt.CheckUid,
-                    SourceFile = fileInfo.Name
+                    SourceFile = fileInfo.Name,
+                    RawFieldsJson = RawFieldsCodec.Serialize(row.Fields)
                 });
             }
         }
@@ -290,11 +308,27 @@ public sealed class ImportService
         throw new FormatException("файл не содержит данных");
     }
 
-    private static string ComputeFileHash(string path)
+    private static string ComputeFileHash(byte[] content)
     {
-        using var stream = File.OpenRead(path);
-        var hash = SHA256.HashData(stream);
+        var hash = SHA256.HashData(content);
         return Convert.ToHexString(hash);
+    }
+
+    private static ImportSourceFile CreateSourceFile(
+        FileInfo fileInfo,
+        FileFormat format,
+        string hash,
+        byte[] content)
+    {
+        return new ImportSourceFile
+        {
+            ImportPackageId = 0, // заполняется EF при добавлении пакета
+            FileName = fileInfo.Name,
+            Format = format,
+            FileHash = hash,
+            SizeBytes = content.LongLength,
+            Content = content
+        };
     }
 
     private static string Truncate(string value, int maxLength)

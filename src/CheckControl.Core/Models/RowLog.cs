@@ -30,6 +30,14 @@ public class RowLog
     /// <summary>Имя файла-источника.</summary>
     public string SourceFile { get; set; } = string.Empty;
 
+    /// <summary>
+    /// Все «сырые» поля исходной строки в формате JSON (имя → значение, без усечения).
+    /// Сохраняются для каждой строки, в том числе для строк с ошибкой, которые
+    /// не превратились в <see cref="Receipt"/>. Нужны для экспорта чеков с ошибками
+    /// со всеми полями импортного чека.
+    /// </summary>
+    public string? RawFieldsJson { get; set; }
+
     [NotMapped]
     public string StatusText => DisplayText.RowStatusText(Status);
 

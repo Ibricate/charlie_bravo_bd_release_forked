@@ -16,6 +16,11 @@
                     FontWeight="SemiBold" Click="BtnImport_Click"/>
             <Button x:Name="BtnDemo" Content="Демо-данные" Padding="14,7" Margin="0,0,10,0" Click="BtnDemo_Click"/>
             <Button x:Name="BtnRefresh" Content="Обновить" Padding="14,7" Margin="0,0,10,0" Click="BtnRefresh_Click"/>
+            <Button x:Name="BtnExportErrors" Content="Экспорт ошибок" Padding="14,7" Margin="0,0,10,0"
+                    FontWeight="SemiBold" IsEnabled="False" Click="BtnExportErrors_Click"
+                    ToolTip="Сохранить только чеки с ошибками в формате исходного пакета (XLSX, XML или CSV) с сохранением всех полей и оформления импортного документа. Если пакет не выбран — выгружаются все пакеты с ошибками в выбранную папку."/>
+            <CheckBox x:Name="ChkExportWarnings" Content="включая предупреждения и дубликаты" VerticalAlignment="Center" Margin="0,0,12,0"
+                      ToolTip="Если отмечено, в экспорт попадут также чеки с предупреждениями и строки-дубликаты. По умолчанию выгружаются только чеки с ошибками."/>
             <TextBlock x:Name="TxtDbPath" VerticalAlignment="Center" FontSize="11" Foreground="#656D76"/>
         </StackPanel>
 
